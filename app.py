@@ -1,1031 +1,1192 @@
-import streamlit as st
-import pandas as pd
+"""
+IS Lead Dashboard — Streamlit App
+==================================
+Run with:
+    pip install streamlit plotly pandas openpyxl numpy xlrd
+    streamlit run is_lead_dashboard.py
+
+Upload:
+  • File 1 → New leads created yesterday
+  • File 2 → Leads that had activity yesterday
+Accepts .xlsx, .xls, or .csv
+"""
+
+import io
+import warnings
 import numpy as np
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-import io
-from datetime import datetime, date
+import streamlit as st
+
+warnings.filterwarnings("ignore")
 
 # ─────────────────────────────────────────────
-#  CONFIG
+# PAGE CONFIG
 # ─────────────────────────────────────────────
 st.set_page_config(
-    page_title="IS Lead Intelligence Dashboard",
+    page_title="IS Lead Dashboard",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 # ─────────────────────────────────────────────
-#  EXPECTED SCHEMA
-# ─────────────────────────────────────────────
-EXPECTED_FIELDS = [
-    "Record ID", "First Name", "Last Name", "Email", "Phone Number",
-    "Contact owner", "Create Date", "Last Activity Date",
-    "Latest Traffic Source Date", "Contact Source",
-    "Marketing contact status", "Contact Stage", "Call Response Status",
-    "Need Another Call?", "Lead Category", "Disqualification/Lost reason",
-    "Product Interest", "Primary reason for enquiry", "Purchase Timeline",
-    "Estimated daily ECG Volume", "Estimated Daily ECHO Volumes",
-    "Is Decision maker?", "Decision maker name",
-    "Decision maker contact number", "Current Workflow",
-    "Number of Locations", "Customer Segment", "Call Outcome",
-    "Last Contacted", "Lead score (Fit score) ", "Preferred Language",
-    "Associated Task", "Original Traffic Source Drill-Down 2",
-    "Associated Task IDs",
-]
-
-FIELD_DESCRIPTIONS = {
-    "Record ID": "Unique HubSpot contact identifier",
-    "First Name": "Lead's first name",
-    "Last Name": "Lead's last name",
-    "Email": "Lead's email address",
-    "Phone Number": "Lead's phone number",
-    "Contact owner": "IS Agent assigned to this lead",
-    "Create Date": "When the lead entered HubSpot",
-    "Last Activity Date": "Date of most recent activity",
-    "Contact Source": "Acquisition channel (Facebook, Website, etc.)",
-    "Contact Stage": "Current funnel stage",
-    "Call Response Status": "Call Responded / Call Not Responded / Invalid Number",
-    "Lead Category": "MQL or MUL classification",
-    "Disqualification/Lost reason": "Reason lead was marked Lost",
-    "Call Outcome": "Interested / Not Interested",
-    "Last Contacted": "Timestamp of last outreach",
-    "Lead score (Fit score) ": "HubSpot-computed fit score",
-    "Is Decision maker?": "Whether contact can make purchase decision",
-    "Customer Segment": "SME / Enterprise / etc.",
-    "Product Interest": "Which product the lead is interested in",
-    "Purchase Timeline": "When the lead plans to buy",
-}
-
-STAGE_COLORS = {
-    "Lost": "#f87171",
-    "Qualification": "#fbbf24",
-    "Pass to field": "#00e5c0",
-    "Opportunity": "#60a5fa",
-    "Hot": "#a78bfa",
-    "Contact in Future": "#94a3b8",
-    "Zigment Unqualified": "#64748b",
-    "International": "#f59e0b",
-    "Gallabox Qualified": "#34d399",
-    "Raw Lead": "#e2e8f0",
-}
-
-# ─────────────────────────────────────────────
-#  THEME / STYLES
+# GLOBAL STYLES
 # ─────────────────────────────────────────────
 st.markdown("""
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=DM+Mono:wght@400;500&display=swap');
 
-  html, body, [class*="css"] { font-family: 'Space Grotesk', sans-serif; }
+html, body, [class*="css"] { font-family: 'DM Sans', sans-serif; }
+.stApp { background: #0d1117; }
 
-  .stApp { background: #0b0f1a; color: #e2e8f0; }
+[data-testid="stSidebar"] {
+    background: #161b22 !important;
+    border-right: 1px solid #21262d;
+}
 
-  section[data-testid="stSidebar"] {
-    background: #111827 !important;
-    border-right: 1px solid #1e2d4a;
-  }
-
-  /* KPI metric cards */
-  .kpi-box {
-    background: #111827;
-    border: 1px solid #1e2d4a;
+[data-testid="metric-container"] {
+    background: #161b22;
+    border: 1px solid #21262d;
     border-radius: 10px;
-    padding: 16px 18px;
-    position: relative;
-    overflow: hidden;
-    height: 100%;
-  }
-  .kpi-box::before {
-    content: '';
-    position: absolute;
-    top: 0; left: 0; right: 0;
-    height: 3px;
-    border-radius: 10px 10px 0 0;
-  }
-  .kpi-box.teal::before  { background: #00e5c0; }
-  .kpi-box.amber::before { background: #fbbf24; }
-  .kpi-box.red::before   { background: #f87171; }
-  .kpi-box.blue::before  { background: #60a5fa; }
-  .kpi-box.purple::before{ background: #a78bfa; }
-  .kpi-box.green::before { background: #34d399; }
+    padding: 14px 18px;
+}
+[data-testid="metric-container"] label {
+    color: #8b949e !important;
+    font-size: 11px !important;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+}
+[data-testid="metric-container"] [data-testid="stMetricValue"] {
+    color: #e6edf3 !important;
+    font-size: 26px !important;
+    font-weight: 700 !important;
+}
 
-  .kpi-label { font-size: 10px; font-weight: 700; text-transform: uppercase;
-               letter-spacing: .8px; color: #475569; margin-bottom: 6px; }
-  .kpi-val   { font-size: 28px; font-weight: 700; letter-spacing: -1px;
-               color: #fff; line-height: 1; }
-  .kpi-sub   { font-size: 11px; color: #64748b; margin-top: 4px; }
+[data-testid="stTabs"] [data-baseweb="tab-list"] {
+    background: #161b22;
+    border-radius: 10px;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid #21262d;
+}
+[data-testid="stTabs"] [data-baseweb="tab"] {
+    background: transparent;
+    border-radius: 8px;
+    color: #8b949e;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 8px 16px;
+}
+[data-testid="stTabs"] [data-baseweb="tab"]:hover { color: #e6edf3; background: #21262d; }
+[data-testid="stTabs"] [aria-selected="true"] {
+    background: #1f6feb !important;
+    color: #fff !important;
+}
 
-  /* Validator */
-  .val-ok   { background: rgba(0,229,192,.1); border: 1px solid rgba(0,229,192,.3);
-              border-radius: 8px; padding: 12px 16px; margin: 4px 0; color: #00e5c0; font-size: 13px; }
-  .val-warn { background: rgba(251,191,36,.1); border: 1px solid rgba(251,191,36,.3);
-              border-radius: 8px; padding: 12px 16px; margin: 4px 0; color: #fbbf24; font-size: 13px; }
-  .val-err  { background: rgba(248,113,113,.1); border: 1px solid rgba(248,113,113,.3);
-              border-radius: 8px; padding: 12px 16px; margin: 4px 0; color: #f87171; font-size: 13px; }
+[data-testid="stExpander"] {
+    background: #161b22;
+    border: 1px solid #21262d;
+    border-radius: 10px;
+}
 
-  /* Insight cards */
-  .insight-good { background: rgba(0,229,192,.07); border: 1px solid rgba(0,229,192,.2);
-                  border-radius: 10px; padding: 16px; margin: 6px 0; }
-  .insight-bad  { background: rgba(248,113,113,.07); border: 1px solid rgba(248,113,113,.2);
-                  border-radius: 10px; padding: 16px; margin: 6px 0; }
-  .insight-text { font-size: 13px; color: #94a3b8; line-height: 1.6; }
-  .insight-text b { color: #e2e8f0; }
+h1, h2, h3, h4 { color: #e6edf3 !important; }
+p, li { color: #8b949e; }
 
-  /* Pills */
-  .pill { display:inline-block; padding:2px 9px; border-radius:100px;
-          font-size:11px; font-weight:600; }
+.health-box {
+    background: #161b22;
+    border: 1px solid #21262d;
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 14px;
+}
+.health-ok   { border-left: 4px solid #3fb950; }
+.health-warn { border-left: 4px solid #d29922; }
+.health-err  { border-left: 4px solid #f85149; }
+.health-title { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.health-ok .health-title   { color: #3fb950; }
+.health-warn .health-title { color: #d29922; }
+.health-err .health-title  { color: #f85149; }
 
-  /* Section headers */
-  .sec-header { font-size: 10px; font-weight: 700; letter-spacing: 1.5px;
-                text-transform: uppercase; color: #475569;
-                border-bottom: 1px solid #1e2d4a;
-                padding-bottom: 8px; margin: 24px 0 14px; }
-
-  div[data-testid="stMetric"] label { color: #94a3b8 !important; font-size: 11px !important; }
-  div[data-testid="stMetric"] div   { color: #e2e8f0 !important; }
-
-  .stDataFrame { border-radius: 8px; overflow: hidden; }
-  .stTabs [data-baseweb="tab-list"] { background: #111827; border-radius: 8px; }
-  .stTabs [data-baseweb="tab"] { color: #64748b; }
-  .stTabs [aria-selected="true"] { color: #00e5c0 !important; }
-
-  div[data-testid="stSelectbox"] > div,
-  div[data-testid="stMultiSelect"] > div { background: #1a2236; border-color: #1e2d4a; }
-
-  .block-container { padding-top: 1.5rem; }
+.section-header {
+    font-size: 14px;
+    font-weight: 600;
+    color: #e6edf3;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #21262d;
+}
 </style>
 """, unsafe_allow_html=True)
 
+
 # ─────────────────────────────────────────────
-#  HELPERS
+# CONSTANTS
 # ─────────────────────────────────────────────
+COL_MAP = {
+    "record_id":            "Record ID",
+    "first_name":           "First Name",
+    "last_name":            "Last Name",
+    "owner":                "Contact owner",
+    "create_date":          "Create Date",
+    "last_activity":        "Last Activity Date",
+    "last_contacted":       "Last Contacted",
+    "call_response_status": "Call Response Status",
+    "contact_stage":        "Contact Stage",
+    "need_another_call":    "Need Another Call?",
+    "lead_category":        "Lead Category",
+    "disq_reason":          "Disqualification/Lost reason",
+    "preferred_language":   "Preferred Language",
+    "response_time":        "Lead response time (HH:mm:ss)",
+    "product_interest":     "Product Interest",
+    "primary_reason":       "Primary reason for enquiry",
+    "purchase_timeline":    "Purchase Timeline",
+    "ecg_volume":           "Estimated daily ECG Volume",
+    "echo_volume":          "Estimated Daily ECHO Volumes",
+    "decision_maker":       "Is Decision maker?",
+    "current_workflow":     "Current Workflow",
+    "num_locations":        "Number of Locations",
+    "customer_segment":     "Customer Segment",
+    "call_outcome":         "Call Outcome",
+    "next_activity_date":   "Next Activity Date",
+    "city":                 "City",
+    "state":                "State/Region",
+    "contact_source":       "Contact Source",
+    "lifecycle_stage":      "Lifecycle Stage",
+}
 
-def load_file(uploaded) -> pd.DataFrame | None:
-    if uploaded is None:
-        return None
-    name = uploaded.name.lower()
-    try:
-        if name.endswith(".csv"):
-            return pd.read_csv(uploaded)
-        elif name.endswith((".xlsx", ".xls", ".xlsm")):
-            return pd.read_excel(uploaded)
-        else:
-            st.error(f"Unsupported file type: {uploaded.name}")
-            return None
-    except Exception as e:
-        st.error(f"Could not read {uploaded.name}: {e}")
-        return None
+BASIC_FIELDS    = ["call_response_status", "contact_stage", "need_another_call", "lead_category", "disq_reason"]
+EXTENDED_FIELDS = ["product_interest", "primary_reason", "purchase_timeline", "ecg_volume",
+                   "echo_volume", "decision_maker", "current_workflow", "num_locations",
+                   "customer_segment", "call_outcome"]
+BASIC_LABELS    = ["Call Response Status", "Contact Stage", "Need Another Call", "Lead Category", "Disq/Lost Reason"]
+EXTENDED_LABELS = ["Product Interest", "Primary Reason", "Purchase Timeline", "ECG Volume",
+                   "ECHO Volume", "Decision Maker", "Current Workflow", "No. Locations",
+                   "Customer Segment", "Call Outcome"]
 
-
-def prep_df(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    for col in ["Create Date", "Last Activity Date", "Last Contacted",
-                "Latest Traffic Source Date"]:
-        if col in df.columns:
-            df[col] = pd.to_datetime(df[col], errors="coerce")
-            
-    if "Create Date" in df.columns and "Last Contacted" in df.columns:
-
-        def calc_working_minutes(start, end):
-            if pd.isna(start) or pd.isna(end):
-                return np.nan
-
-            if end < start:
-                return np.nan
-
-            work_start = 10  # 10 AM
-            work_end = 19    # 7 PM
-
-            total_minutes = 0
-            current = start
-
-            while current.date() <= end.date():
-                day_start = current.replace(hour=work_start, minute=0, second=0)
-                day_end = current.replace(hour=work_end, minute=0, second=0)
-
-                # Adjust for first day
-                if current.date() == start.date():
-                    day_start = max(day_start, start)
-
-                # Adjust for last day
-                if current.date() == end.date():
-                    day_end = min(day_end, end)
-
-                if day_end > day_start:
-                    total_minutes += (day_end - day_start).total_seconds() / 60
-
-                current += pd.Timedelta(days=1)
-
-            return total_minutes if total_minutes > 0 else np.nan
-
-        df["_response_mins"] = df.apply(
-            lambda row: calc_working_minutes(row["Create Date"], row["Last Contacted"])
-            if row.get("Contact Stage") != "International"
-            else np.nan,
-            axis=1
-        )
-    else:
-        df["_response_mins"] = np.nan
-        
-
-    # Normalise score col (trailing space variant)
-    if "Lead score (Fit score) " in df.columns:
-        df["_score"] = pd.to_numeric(df["Lead score (Fit score) "], errors="coerce")
-    elif "Lead score (Fit score)" in df.columns:
-        df["_score"] = pd.to_numeric(df["Lead score (Fit score)"], errors="coerce")
-    else:
-        df["_score"] = np.nan
-    return df
-
-
-def fmt_time(mins):
-    if mins is None or np.isnan(mins) or mins <= 0:
-        return "—"
-    mins = int(round(mins))
-    if mins < 60:
-        return f"{mins}m"
-    return f"{mins//60}h {mins%60}m"
-
-
-def pct(n, d):
-    return round(n / d * 100, 1) if d else 0
-
-
-def color_for_pct(p, good=70, warn=40):
-    if p >= good: return "#00e5c0"
-    if p >= warn: return "#fbbf24"
-    return "#f87171"
-
-
-def kpi(label, value, sub="", color="teal"):
-    return f"""
-    <div class="kpi-box {color}">
-      <div class="kpi-label">{label}</div>
-      <div class="kpi-val">{value}</div>
-      <div class="kpi-sub">{sub}</div>
-    </div>"""
-
-
-PLOTLY_LAYOUT = dict(
-    paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(family="Space Grotesk, sans-serif", color="#94a3b8", size=11),
-    margin=dict(l=0, r=0, t=28, b=0),
+STATUS_COLORS = {
+    "Call Responded":     "#3fb950",
+    "Call Not Responded": "#f85149",
+    "Invalid Number":     "#d29922",
+}
+CAT_COLORS = {"MQL": "#58a6ff", "MUL": "#f85149", "Not Set": "#484f58"}
+STAGE_COLORS = {
+    "Lost": "#f85149", "Qualification": "#58a6ff", "Opportunity": "#3fb950",
+    "Pass to field": "#bc8cff", "Raw Lead": "#d29922",
+    "Zigment Unqualified": "#484f58", "Not Set": "#30363d",
+    "Contact in Future": "#d29922", "Cold": "#484f58", "International": "#bc8cff",
+}
+PLOTLY_THEME = dict(
+    plot_bgcolor="#161b22",
+    paper_bgcolor="#161b22",
+    font=dict(color="#8b949e", family="DM Sans"),
+    margin=dict(l=0, r=10, t=30, b=10),
 )
 
 
 # ─────────────────────────────────────────────
-#  DATA VALIDATOR
+# HELPERS
 # ─────────────────────────────────────────────
-
-def validate_schema(df: pd.DataFrame, label: str):
-    actual = set(df.columns.tolist())
-    expected = set(EXPECTED_FIELDS)
-
-    missing = sorted(expected - actual)
-    extra   = sorted(actual - expected)
-    present = sorted(expected & actual)
-
-    with st.expander(f"📋 Schema Validation — {label}", expanded=True):
-        c1, c2, c3 = st.columns(3)
-        c1.metric("✅ Matched Fields", len(present))
-        c2.metric("⚠️ Extra Fields", len(extra),
-                  delta=f"+{len(extra)}" if extra else "0",
-                  delta_color="off" if not extra else "inverse")
-        c3.metric("❌ Missing Fields", len(missing),
-                  delta=f"-{len(missing)}" if missing else "0",
-                  delta_color="off" if not missing else "inverse")
-
-        if not missing and not extra:
-            st.markdown(
-                '<div class="val-ok">✅ Perfect schema match — all 34 expected fields present, no extras.</div>',
-                unsafe_allow_html=True)
+def read_file(uploaded) -> pd.DataFrame:
+    if uploaded is None:
+        return pd.DataFrame()
+    name = uploaded.name.lower()
+    try:
+        if name.endswith(".csv"):
+            return pd.read_csv(uploaded, low_memory=False)
         else:
-            if missing:
-                st.markdown("**Missing fields** (expected but not found in upload):")
-                for f in missing:
-                    desc = FIELD_DESCRIPTIONS.get(f, "")
-                    hint = f" — <i>{desc}</i>" if desc else ""
-                    st.markdown(
-                        f'<div class="val-err">❌ <code>{f}</code>{hint}</div>',
-                        unsafe_allow_html=True)
-            if extra:
-                st.markdown("**Extra fields** (present in upload but not in schema — will be included in dashboard):")
-                for f in extra:
-                    st.markdown(
-                        f'<div class="val-warn">⚠️ <code>{f}</code> — unrecognised column, shown in raw table</div>',
-                        unsafe_allow_html=True)
+            return pd.read_excel(uploaded, engine="openpyxl")
+    except Exception as e:
+        st.error(f"Could not read {uploaded.name}: {e}")
+        return pd.DataFrame()
 
-        # Data quality quick checks
-        st.markdown("**Data quality checks:**")
-        checks = []
-        if "Create Date" in df.columns:
-            nulls = df["Create Date"].isna().sum()
-            checks.append(("Create Date nulls", nulls, nulls == 0))
-        if "Contact owner" in df.columns:
-            nulls = df["Contact owner"].isna().sum()
-            checks.append(("Unassigned leads", nulls, nulls == 0))
-        if "Record ID" in df.columns:
-            dups = df["Record ID"].duplicated().sum()
-            checks.append(("Duplicate Record IDs", dups, dups == 0))
-        if "Phone Number" in df.columns:
-            nulls = df["Phone Number"].isna().sum()
-            checks.append((f"Missing phone numbers", nulls, nulls < len(df)*0.1))
 
-        for name, val_n, ok in checks:
-            cls = "val-ok" if ok else "val-warn"
-            icon = "✅" if ok else "⚠️"
-            st.markdown(
-                f'<div class="{cls}">{icon} {name}: <b>{val_n}</b></div>',
-                unsafe_allow_html=True)
+def safe_str(series: pd.Series) -> pd.Series:
+    return series.fillna("").astype(str).str.strip()
 
-    return missing, extra
+
+def parse_rt(s) -> float:
+    try:
+        parts = str(s).strip().split(":")
+        if len(parts) == 3:
+            return int(parts[0]) * 60 + int(parts[1]) + int(parts[2]) / 60
+        return np.nan
+    except Exception:
+        return np.nan
+
+
+def fmt_mins(m) -> str:
+    if m is None or (isinstance(m, float) and np.isnan(m)):
+        return "—"
+    m = float(m)
+    h, rem = divmod(m, 60)
+    mins = int(rem)
+    secs = int((rem % 1) * 60)
+    if h >= 1:
+        return f"{int(h)}h {mins}m"
+    if mins > 0:
+        return f"{mins}m {secs}s"
+    return f"{secs}s"
+
+
+def pct(num, den, decimals=1):
+    if den == 0:
+        return 0.0
+    return round(num / den * 100, decimals)
+
+
+def normalise(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    out = pd.DataFrame(index=df.index)
+    for key, raw in COL_MAP.items():
+        if raw in df.columns:
+            out[key] = df[raw]
+        else:
+            matched = [c for c in df.columns if key.replace("_", " ").lower() in c.lower()]
+            out[key] = df[matched[0]] if matched else None
+
+    # Preferred language fallback
+    if out["preferred_language"].isna().all() and "Preferred language" in df.columns:
+        out["preferred_language"] = df["Preferred language"]
+
+    # Dates
+    for dc in ["create_date", "last_activity", "last_contacted", "next_activity_date"]:
+        out[dc] = pd.to_datetime(out[dc], errors="coerce")
+
+    # Name
+    fn = out["first_name"].fillna("").astype(str).replace("nan", "")
+    ln = out["last_name"].fillna("").astype(str).replace("nan", "")
+    out["name"] = (fn + " " + ln).str.strip()
+
+    # Response time
+    out["rt_mins"] = out["response_time"].apply(parse_rt)
+
+    # Missing basic fields count
+    out["missing_basic"] = out[BASIC_FIELDS].isnull().sum(axis=1)
+
+    # MQL + responded flag
+    out["is_mql_responded"] = (
+        safe_str(out["lead_category"]).str.upper().eq("MQL") &
+        safe_str(out["call_response_status"]).eq("Call Responded")
+    )
+
+    # Task flags
+    out["has_task"]    = out["next_activity_date"].notna()
+    out["needs_task"]  = (
+        safe_str(out["call_response_status"]).eq("Call Not Responded") |
+        safe_str(out["need_another_call"]).eq("Yes")
+    )
+    out["task_missing"] = out["needs_task"] & ~out["has_task"]
+
+    return out
+
+
+def biz_filter(df: pd.DataFrame, start_h: int, end_h: int) -> pd.DataFrame:
+    if df.empty:
+        return df
+    dt   = pd.to_datetime(df["create_date"], errors="coerce")
+    mask = dt.dt.hour.between(start_h, end_h - 1, inclusive="both")
+    return df[mask.fillna(False)].copy()
+
+
+def style_df(df: pd.DataFrame) -> pd.DataFrame:
+    return df.fillna("—")
 
 
 # ─────────────────────────────────────────────
-#  CHART HELPERS
+# PLOT BUILDERS
 # ─────────────────────────────────────────────
+def make_bar_h(labels, values, colors=None, pct_of=None):
+    if not labels:
+        return go.Figure()
+    if colors is None:
+        colors = ["#58a6ff"] * len(labels)
+    text = [f"{v}" if pct_of is None else f"{v}  ({pct(v, pct_of):.1f}%)" for v in values]
+    fig  = go.Figure(go.Bar(
+        x=values, y=labels, orientation="h",
+        marker_color=colors,
+        text=text, textposition="outside",
+        textfont=dict(color="#e6edf3", size=11),
+        hovertemplate="%{y}: %{x}<extra></extra>",
+    ))
+    fig.update_layout(
+        **PLOTLY_THEME,
+        xaxis=dict(showgrid=False, showticklabels=False, zeroline=False),
+        yaxis=dict(tickfont=dict(color="#e6edf3", size=11), autorange="reversed"),
+        height=max(180, len(labels) * 44),
+    )
+    return fig
 
-def donut(labels, values, colors, title=""):
+
+def make_donut(labels, values, colors=None):
+    if not labels or sum(values) == 0:
+        return go.Figure()
     fig = go.Figure(go.Pie(
         labels=labels, values=values,
-        hole=0.62,
-        marker=dict(colors=colors, line=dict(width=0)),
-        textinfo="percent",
-        textfont=dict(size=11, color="#e2e8f0"),
+        hole=0.55,
+        marker_colors=colors or px.colors.qualitative.Set2,
+        textinfo="percent+label",
+        textfont=dict(color="#e6edf3", size=11),
         hovertemplate="%{label}: %{value} (%{percent})<extra></extra>",
     ))
-    fig.update_layout(**PLOTLY_LAYOUT, title=dict(text=title, font=dict(size=12, color="#94a3b8")),
-                      legend=dict(font=dict(size=11), bgcolor="rgba(0,0,0,0)"),
-                      height=260)
+    fig.update_layout(**PLOTLY_THEME, showlegend=False, height=260)
     return fig
 
 
-def hbar(labels, values, colors, title=""):
-    fig = go.Figure(go.Bar(
-        y=labels, x=values, orientation="h",
-        marker=dict(color=colors, line=dict(width=0)),
-        hovertemplate="%{y}: %{x}<extra></extra>",
-        text=values, textposition="outside",
-        textfont=dict(color="#94a3b8", size=11),
-    ))
-    fig.update_layout(**PLOTLY_LAYOUT, title=dict(text=title, font=dict(size=12, color="#94a3b8")),
-                      xaxis=dict(showgrid=False, color="#475569"),
-                      yaxis=dict(autorange="reversed", color="#94a3b8", tickfont=dict(size=11)),
-                      height=max(220, len(labels) * 38))
-    return fig
+def progress_html(labels, filled, totals):
+    rows = ""
+    for lbl, f, tot in zip(labels, filled, totals):
+        p     = pct(f, tot) if tot else 0
+        color = "#3fb950" if p >= 90 else "#d29922" if p >= 70 else "#f85149"
+        bar   = (f'<div style="background:#21262d;border-radius:4px;height:7px;width:100%">'
+                 f'<div style="width:{p:.1f}%;background:{color};height:7px;border-radius:4px"></div></div>')
+        rows += (f'<tr>'
+                 f'<td style="padding:8px 12px;color:#e6edf3;font-size:12px;white-space:nowrap">{lbl}</td>'
+                 f'<td style="padding:8px 12px;width:100%">{bar}</td>'
+                 f'<td style="padding:8px 12px;color:{color};font-size:12px;font-weight:600;white-space:nowrap">'
+                 f'{f}/{tot} ({p:.1f}%)</td></tr>')
+    return (f'<table style="width:100%;border-collapse:collapse;background:#161b22;'
+            f'border-radius:8px;overflow:hidden"><tbody>{rows}</tbody></table>')
 
 
-def vbar(labels, values, colors, title=""):
-    fig = go.Figure(go.Bar(
-        x=labels, y=values,
-        marker=dict(color=colors, line=dict(width=0)),
-        hovertemplate="%{x}: %{y}<extra></extra>",
-        text=values, textposition="outside",
-        textfont=dict(color="#94a3b8", size=11),
-    ))
-    fig.update_layout(**PLOTLY_LAYOUT, title=dict(text=title, font=dict(size=12, color="#94a3b8")),
-                      xaxis=dict(color="#94a3b8"),
-                      yaxis=dict(showgrid=True, gridcolor="#1e2d4a", color="#475569"),
-                      height=260)
-    return fig
+def alert_md(level, icon, msg):
+    bg     = {"ok": "#0a1a0a", "warn": "#1a1500", "err": "#1c0a0a"}[level]
+    border = {"ok": "#3fb950", "warn": "#d29922", "err": "#f85149"}[level]
+    color  = {"ok": "#3fb950", "warn": "#d29922", "err": "#f85149"}[level]
+    return (f'<div style="background:{bg};border:1px solid {border};border-left:4px solid {border};'
+            f'border-radius:8px;padding:10px 14px;margin-bottom:8px;font-size:13px;color:{color}">'
+            f'{icon} {msg}</div>')
 
 
 # ─────────────────────────────────────────────
-#  DASHBOARD SECTIONS
+# DATA HEALTH
 # ─────────────────────────────────────────────
-
-def render_kpis(df):
-    total = len(df)
-    responded  = (df.get("Call Response Status", pd.Series(dtype=str)) == "Call Responded").sum()
-    not_resp   = (df.get("Call Response Status", pd.Series(dtype=str)) == "Call Not Responded").sum()
-    invalid    = (df.get("Call Response Status", pd.Series(dtype=str)) == "Invalid Number").sum()
-    raw        = (df.get("Contact Stage", pd.Series(dtype=str)) == "Raw Lead").sum()
-    no_status  = df["Call Response Status"].isna().sum() if "Call Response Status" in df.columns else 0
-    lost       = (df.get("Contact Stage", pd.Series(dtype=str)) == "Lost").sum()
-    qual_plus  = df["Contact Stage"].isin(["Pass to field","Hot","Opportunity","Gallabox Qualified"]).sum() \
-                 if "Contact Stage" in df.columns else 0
-    in_qual    = (df.get("Contact Stage", pd.Series(dtype=str)) == "Qualification").sum()
-
-    rt = df["_response_mins"].dropna()
-    avg_rt  = int(rt.mean())  if len(rt) else 0
-    med_rt  = int(rt.median()) if len(rt) else 0
-    w10     = (rt <= 10).sum()
-    w60     = (rt <= 60).sum()
-
-    lost_no_reason = 0
-    if "Contact Stage" in df.columns and "Disqualification/Lost reason" in df.columns:
-        lost_no_reason = ((df["Contact Stage"] == "Lost") & df["Disqualification/Lost reason"].isna()).sum()
-    no_cat = df["Lead Category"].isna().sum() if "Lead Category" in df.columns else 0
-
-    resp_rate = pct(responded, total)
-    loss_rate = pct(lost, total)
-    
-    intl = (df.get("Contact Stage", pd.Series(dtype=str)) == "International").sum()
-    intl_pct = pct(intl, total)
-
-    st.markdown('<div class="sec-header">📦 Lead Coverage</div>', unsafe_allow_html=True)
-    cols = st.columns(7)
-
-    metrics = [
-        (cols[0], "Total Leads",      str(total),         "In current view",                  "blue"),
-        (cols[1], "Leads Contacted",  str(responded),     f"{resp_rate}% contact rate",        "teal" if resp_rate>=70 else "amber"),
-        (cols[2], "Not Reached",      str(not_resp+invalid), f"{not_resp} no-answer · {invalid} invalid", "red" if not_resp+invalid>20 else "amber"),
-        (cols[3], "Raw Lead (EOD)",   str(raw),           "Never worked on",                  "red" if raw > 0 else "teal"),
-        (cols[4], "Untouched",        str(no_status),     f"{pct(no_status,total)}% no call status", "red" if no_status>10 else "amber"),
-        (cols[5], "Lost / DQ'd",      str(lost),          f"{loss_rate}% of all leads",       "red"),
-        (cols[6], "International",    str(intl),          f"{intl_pct}% of total leads",      "purple"),  # 👈 NEW CARD
-    ]
-    for col, label, val, sub, color in metrics:
-        col.markdown(kpi(label, val, sub, color), unsafe_allow_html=True)
-
-    st.markdown("")
-    cols2 = st.columns(6)
-    avg_color = "teal" if avg_rt<=120 else "amber" if avg_rt<=240 else "red"
-    med_color = "teal" if med_rt<=120 else "amber" if med_rt<=240 else "red"
-    metrics2 = [
-        (cols2[0], "Qualified+",       str(qual_plus),   "Pass to Field / Opp / Hot",        "teal"),
-        (cols2[1], "In Progress",      str(in_qual),     "Still in Qualification",            "blue"),
-        (cols2[2], "Avg Response",     fmt_time(avg_rt), "Lead create → first contact",       avg_color),
-        (cols2[3], "Median Response",  fmt_time(med_rt), "50th percentile speed",             med_color),
-        (cols2[4], "Within 10 Min",    str(w10),         f"{pct(w10,total)}% of all leads",  "teal" if pct(w10,total)>=30 else "amber"),
-        (cols2[5], "Within 1 Hour",    str(w60),         f"{pct(w60,total)}% of all leads",  "amber"),
-    ]
-    for col, label, val, sub, color in metrics2:
-        col.markdown(kpi(label, val, sub, color), unsafe_allow_html=True)
-
-    st.markdown("")
-    cols3 = st.columns(6)
-    metrics3 = [
-        (cols3[0], "Lost w/o Reason",  str(lost_no_reason), "Missing disq reason on lost",    "red" if lost_no_reason>0 else "teal"),
-        (cols3[1], "No Lead Category", str(no_cat),         f"{pct(no_cat,total)}% uncategorised", "amber" if pct(no_cat,total)>20 else "teal"),
-    ]
-    for col, label, val, sub, color in metrics3:
-        col.markdown(kpi(label, val, sub, color), unsafe_allow_html=True)
-
-
-def render_charts(df, key_prefix=""):
-    total = len(df)
-
-    st.markdown('<div class="sec-header">📊 Conversion & Stage Distribution</div>', unsafe_allow_html=True)
-    c1, c2, c3 = st.columns(3)
-
-    # Stage donut
-    if "Contact Stage" in df.columns:
-        vc = df["Contact Stage"].fillna("Unknown").value_counts()
-        colors = [STAGE_COLORS.get(s, "#64748b") for s in vc.index]
-
-        c1.plotly_chart(
-            donut(list(vc.index), list(vc.values), colors, "Contact Stage Breakdown"),
-            use_container_width=True,
-            key=f"{key_prefix}_stage"
-        )
-
-    # Call response donut
-    if "Call Response Status" in df.columns:
-        labels = ["Call Responded","Call Not Responded","Invalid Number","No Status"]
-        raw_vals = [
-            (df["Call Response Status"]=="Call Responded").sum(),
-            (df["Call Response Status"]=="Call Not Responded").sum(),
-            (df["Call Response Status"]=="Invalid Number").sum(),
-            df["Call Response Status"].isna().sum(),
-        ]
-
-        lbls = [l for l, v in zip(labels, raw_vals) if v > 0]
-        vals = [v for v in raw_vals if v > 0]
-
-        c2.plotly_chart(
-            donut(lbls, vals, ["#00e5c0","#fbbf24","#f87171","#475569"], "Call Response Breakdown"),
-            use_container_width=True,
-            key=f"{key_prefix}_call"
-        )
-
-    # Source bar
-    if "Contact Source" in df.columns:
-        vc = df["Contact Source"].fillna("Unknown").value_counts().head(8)
-        palette = ["#00e5c0","#60a5fa","#fbbf24","#a78bfa","#f87171","#34d399","#fb923c","#f472b6"]
-
-        c3.plotly_chart(
-            vbar(list(vc.index), list(vc.values), palette[:len(vc)], "Lead Source"),
-            use_container_width=True,
-            key=f"{key_prefix}_source"
-        )
-
-    # Speed section
-    st.markdown('<div class="sec-header">⚡ Speed to Lead</div>', unsafe_allow_html=True)
-    c1, c2 = st.columns([1.6, 1])
-
-    with c1:
-        rt = df["_response_mins"].dropna()
-
-        bins   = [0, 10, 30, 60, 120, 240, 480, float("inf")]
-        labels = ["<10m","10–30m","30–60m","1–2h","2–4h","4–8h",">8h"]
-        colors = ["#00e5c0","#34d399","#fbbf24","#fb923c","#f87171","#ef4444","#b91c1c"]
-
-        counts = [(rt <= 10).sum()] + [
-            ((rt >= bins[i]) & (rt < bins[i+1])).sum()
-            for i in range(1, len(labels))
-        ]
-
-        fig = go.Figure(go.Bar(
-            x=labels,
-            y=counts,
-            marker=dict(color=colors),
-            text=counts,
-            textposition="outside"
-        ))
-
-        fig.update_layout(**PLOTLY_LAYOUT, height=280)
-
-        st.plotly_chart(
-            fig,
-            use_container_width=True,
-            key=f"{key_prefix}_speed"
-        )
-
-    with c2:
-        avg_rt = int(rt.mean()) if len(rt) else 0
-        med_rt = int(rt.median()) if len(rt) else 0
-        w10    = (rt <= 10).sum()
-        w30    = (rt <= 30).sum()
-        w60    = (rt <= 60).sum()
-
-        st.markdown(f"""
-        <div style="background:#111827;border:1px solid #1e2d4a;border-radius:10px;padding:20px;margin-top:8px">
-          <div style="display:flex;flex-direction:column;gap:12px">
-            {"".join([
-              f'<div style="display:flex;justify-content:space-between;border-bottom:1px solid #1e2d4a;padding-bottom:10px">'
-              f'<span style="font-size:12px;color:#64748b">{lab}</span>'
-              f'<span style="font-size:14px;font-weight:700;color:{col};font-family:monospace">{val}</span></div>'
-              for lab, val, col in [
-                ("Avg Response Time",  fmt_time(avg_rt), "#fbbf24" if avg_rt>120 else "#00e5c0"),
-                ("Median Response Time", fmt_time(med_rt), "#fbbf24" if med_rt>120 else "#00e5c0"),
-                ("Within 10 min", f"{w10} ({pct(w10,total)}%)", "#00e5c0"),
-                ("Within 30 min", f"{w30} ({pct(w30,total)}%)", "#60a5fa"),
-                ("Within 1 hour", f"{w60} ({pct(w60,total)}%)", "#fbbf24"),
-                ("Over 4 hours", f"{(rt>240).sum()} ({pct((rt>240).sum(),total)}%)", "#f87171"),
-              ]
-            ])}
-          </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-
-def render_disq(df):
-    st.markdown('<div class="sec-header">🚫 Disqualification Analysis</div>', unsafe_allow_html=True)
-    c1, c2 = st.columns([1.4, 1])
-
-    with c1:
-        if "Disqualification/Lost reason" in df.columns:
-            vc = df["Disqualification/Lost reason"].dropna().value_counts()
-            palette = ["#f87171","#fbbf24","#fb923c","#a78bfa","#60a5fa","#34d399","#94a3b8","#64748b"]
-            if len(vc):
-                fig = hbar(
-                    list(vc.index)[::-1],
-                    list(vc.values)[::-1],
-                    palette[:len(vc)][::-1],
-                    "Disqualification / Lost Reasons"
-                )
-                st.plotly_chart(fig, use_container_width=True)
-            else:
-                st.info("No disqualification data in current view.")
-        else:
-            st.warning("Column 'Disqualification/Lost reason' not found.")
-
-    with c2:
-        if "Lead Category" in df.columns:
-            mql    = (df["Lead Category"] == "MQL").sum()
-            mul    = (df["Lead Category"] == "MUL").sum()
-            no_cat = df["Lead Category"].isna().sum()
-            fig = donut(["MQL","MUL","Unclassified"], [mql, mul, no_cat],
-                        ["#00e5c0","#60a5fa","#475569"], "Lead Category Split")
-            st.plotly_chart(fig, use_container_width=True)
-
-
-def render_agent_table(df):
-    st.markdown('<div class="sec-header">👤 Agent Performance Scorecard</div>', unsafe_allow_html=True)
-
-    if "Contact owner" not in df.columns:
-        st.warning("Contact owner column missing.")
+def data_health(df: pd.DataFrame, label: str):
+    if df.empty:
+        st.markdown(
+            f'<div class="health-box health-err"><div class="health-title">❌ {label} — No data loaded</div></div>',
+            unsafe_allow_html=True)
         return
+    total        = len(df)
+    key_cols     = list(COL_MAP.values())
+    present      = [c for c in key_cols if c in df.columns]
+    missing_cols = [c for c in key_cols if c not in df.columns]
+    null_rates   = {c: int(df[c].isna().sum()) for c in present}
+    high_null    = {c: v for c, v in null_rates.items() if v > 0 and v / total > 0.5}
+    score        = max(0, 100 - len(missing_cols) * 2 - len(high_null) * 3)
+    level        = "ok" if score >= 80 else "warn" if score >= 60 else "err"
+    icon         = "✅" if level == "ok" else "⚠️" if level == "warn" else "❌"
 
-    agg = []
-    for agent, g in df.groupby("Contact owner"):
-        total   = len(g)
-        resp    = (g.get("Call Response Status", pd.Series()) == "Call Responded").sum()
-        no_r    = (g.get("Call Response Status", pd.Series()) == "Call Not Responded").sum()
-        inv     = (g.get("Call Response Status", pd.Series()) == "Invalid Number").sum()
-        lost    = (g.get("Contact Stage", pd.Series()) == "Lost").sum()
-        raw     = (g.get("Contact Stage", pd.Series()) == "Raw Lead").sum()
-        qual    = g["Contact Stage"].isin(["Pass to field","Hot","Opportunity","Gallabox Qualified"]).sum() \
-                  if "Contact Stage" in g.columns else 0
-        rt      = g["_response_mins"].dropna()
-        avg_rt  = int(rt.mean()) if len(rt) else 0
-        w10     = (rt <= 10).sum()
-        no_cat  = g["Lead Category"].isna().sum() if "Lead Category" in g.columns else 0
-        no_disq = ((g.get("Contact Stage", pd.Series()) == "Lost") &
-                   g.get("Disqualification/Lost reason", pd.Series(dtype=str)).isna()).sum()
-
-        agg.append({
-            "Agent":           agent,
-            "Total":           total,
-            "Responded":       int(resp),
-            "Not Responded":   int(no_r),
-            "Invalid":         int(inv),
-            "Response Rate":   f"{pct(resp,total)}%",
-            "Lost":            int(lost),
-            "Loss Rate":       f"{pct(lost,total)}%",
-            "Raw Lead (EOD)":  int(raw),
-            "Qualified+":      int(qual),
-            "Avg Resp Time":   fmt_time(avg_rt),
-            "Within 10 min":   f"{w10} ({pct(w10,total)}%)",
-            "No Category":     int(no_cat),
-            "Lost w/o Reason": int(no_disq),
-        })
-
-    agent_df = pd.DataFrame(agg).sort_values("Total", ascending=False)
-    st.dataframe(
-        agent_df,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "Agent":           st.column_config.TextColumn("Agent", width=180),
-            "Total":           st.column_config.NumberColumn("Total", format="%d"),
-            "Responded":       st.column_config.NumberColumn("✅ Responded"),
-            "Not Responded":   st.column_config.NumberColumn("📵 Not Resp"),
-            "Invalid":         st.column_config.NumberColumn("❌ Invalid"),
-            "Response Rate":   st.column_config.TextColumn("📈 Resp Rate"),
-            "Lost":            st.column_config.NumberColumn("🚫 Lost"),
-            "Loss Rate":       st.column_config.TextColumn("Loss Rate"),
-            "Raw Lead (EOD)":  st.column_config.NumberColumn("🔴 Raw EOD"),
-            "Qualified+":      st.column_config.NumberColumn("⭐ Qual+"),
-            "Avg Resp Time":   st.column_config.TextColumn("⏱ Avg Resp"),
-            "Within 10 min":   st.column_config.TextColumn("🏎 <10 min"),
-            "No Category":     st.column_config.NumberColumn("⚠ No Cat"),
-            "Lost w/o Reason": st.column_config.NumberColumn("🚩 No Disq"),
-        }
-    )
-
-
-def render_field_health(df):
-    st.markdown('<div class="sec-header">🗂 Field Completeness Audit</div>', unsafe_allow_html=True)
-
-    key_fields = [
-        ("Phone Number",                  "Phone Number"),
-        ("Email",                         "Email"),
-        ("Contact Stage",                 "Contact Stage"),
-        ("Call Response Status",          "Call Response Status"),
-        ("Lead Category",                 "Lead Category"),
-        ("Disqualification/Lost reason",  "Disq. Reason"),
-        ("Is Decision maker?",            "Is Decision Maker?"),
-        ("Customer Segment",              "Customer Segment"),
-        ("Product Interest",              "Product Interest"),
-        ("Purchase Timeline",             "Purchase Timeline"),
-        ("Preferred Language",            "Preferred Language"),
-        ("Call Outcome",                  "Call Outcome"),
-        ("Need Another Call?",            "Need Another Call?"),
-    ]
-
-    total = len(df)
-    rows = []
-    for col, label in key_fields:
-        if col in df.columns:
-            filled = df[col].notna().sum()
-            p = pct(filled, total)
-            rows.append({"Field": label, "Filled": int(filled), "Total": total,
-                         "Completeness %": p})
-        else:
-            rows.append({"Field": f"⚠ {label} (missing col)", "Filled": 0,
-                         "Total": total, "Completeness %": 0.0})
-
-    fdf = pd.DataFrame(rows)
-    st.dataframe(
-        fdf,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "Field":           st.column_config.TextColumn("Field", width=220),
-            "Filled":          st.column_config.NumberColumn("Filled"),
-            "Total":           st.column_config.NumberColumn("Total"),
-            "Completeness %":  st.column_config.ProgressColumn(
-                "Completeness %", min_value=0, max_value=100, format="%.1f%%"),
-        }
-    )
-
-
-def render_lead_table(df):
-    st.markdown('<div class="sec-header">📋 Lead-Level Detail</div>', unsafe_allow_html=True)
-
-    display_cols = [c for c in [
-        "First Name", "Last Name", "Contact owner", "Contact Source",
-        "Create Date", "Last Contacted", "_response_mins", "Contact Stage",
-        "Call Response Status", "Lead Category",
-        "Disqualification/Lost reason", "_score", "Email", "Phone Number",
-    ] if c in df.columns]
-
-    rename = {"_response_mins": "Resp Time (min)", "_score": "Lead Score"}
-    show_df = df[display_cols].rename(columns=rename).copy()
-
-    if "Resp Time (min)" in show_df.columns:
-        show_df["Resp Time (min)"] = show_df["Resp Time (min)"].apply(
-            lambda x: round(x, 0) if pd.notna(x) else None)
-
-    st.dataframe(
-        show_df,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "Create Date":       st.column_config.DatetimeColumn("Create Date",   format="DD MMM, HH:mm"),
-            "Last Contacted":    st.column_config.DatetimeColumn("Last Contacted", format="DD MMM, HH:mm"),
-            "Resp Time (min)":   st.column_config.NumberColumn("⏱ Resp (min)", format="%.0f"),
-            "Lead Score":        st.column_config.NumberColumn("Score", format="%.0f"),
-            "Contact Stage":     st.column_config.TextColumn("Stage", width=140),
-            "Call Response Status": st.column_config.TextColumn("Call Status", width=160),
-        }
-    )
-
-    csv = show_df.to_csv(index=False).encode()
-    st.download_button("⬇️ Download filtered leads as CSV", csv,
-                       "filtered_leads.csv", "text/csv")
-
-
-def render_insights(df):
-    total = len(df)
-    rt = df["_response_mins"].dropna()
-    avg_rt  = int(rt.mean()) if len(rt) else 0
-    w10     = (rt <= 10).sum()
-    responded = (df.get("Call Response Status", pd.Series()) == "Call Responded").sum()
-    lost      = (df.get("Contact Stage", pd.Series()) == "Lost").sum()
-    qual      = df["Contact Stage"].isin(["Pass to field","Hot","Opportunity"]).sum() \
-                if "Contact Stage" in df.columns else 0
-    raw       = (df.get("Contact Stage", pd.Series()) == "Raw Lead").sum()
-    no_cat    = df["Lead Category"].isna().sum() if "Lead Category" in df.columns else 0
-    no_email  = df["Email"].isna().sum() if "Email" in df.columns else 0
-    is_dm     = df["Is Decision maker?"].notna().sum() if "Is Decision maker?" in df.columns else 0
-    lost_no_r = ((df.get("Contact Stage", pd.Series()) == "Lost") &
-                 df.get("Disqualification/Lost reason", pd.Series(dtype=str)).isna()).sum()
-    in_qual   = (df.get("Contact Stage", pd.Series()) == "Qualification").sum()
-
-    disq = df["Disqualification/Lost reason"].dropna().value_counts() \
-           if "Disqualification/Lost reason" in df.columns else pd.Series(dtype=int)
-    top_disq = (disq.index[0], int(disq.iloc[0])) if len(disq) else ("N/A", 0)
-    fb_leads  = (df.get("Contact Source", pd.Series()) == "Facebook").sum()
-
-    st.markdown('<div class="sec-header">💡 Manager Insights</div>', unsafe_allow_html=True)
-    c1, c2 = st.columns(2)
-
-    good = []
-    if pct(responded, total) >= 60:
-        good.append(f"<b>Strong call response rate ({pct(responded,total)}%)</b> — over 60% of leads were successfully contacted.")
-    if lost_no_r == 0:
-        good.append("<b>Zero lost leads missing a disqualification reason</b> — excellent data hygiene, every lost lead is coded.")
-    if w10 > 0:
-        good.append(f"<b>{w10} leads ({pct(w10,total)}%) contacted within 10 minutes</b> — speed-to-lead leaders are setting the right standard.")
-    if qual > 0:
-        good.append(f"<b>{qual} leads advanced to Qualified+ stage</b> — the funnel is generating pipeline, not just disposing leads.")
-    if not good:
-        good.append("Upload data to see positive highlights.")
-
-    bad = []
-    if avg_rt > 120:
-        bad.append(f"<b>Avg response time is {fmt_time(avg_rt)}</b> — well above the 5-min benchmark. Responding within 5 min vs 30 min increases conversion by 21×.")
-    if raw > 0:
-        bad.append(f"<b>{raw} leads ended the day as Raw Leads (never worked)</b> — these are completely untouched opportunities. Immediate follow-up required.")
-    if pct(no_cat, total) > 20:
-        bad.append(f"<b>{no_cat} leads ({pct(no_cat,total)}%) have no Lead Category</b> — agents are not classifying MQL/MUL, making pipeline reporting unreliable.")
-    if pct(is_dm, total) < 20:
-        bad.append(f"<b>'Is Decision Maker?' field only {pct(is_dm,total)}% filled</b> — qualification depth is very low, undermining lead scoring accuracy.")
-    if top_disq[0] != "N/A":
-        bad.append(f"<b>Top disq reason: '{top_disq[0]}' ({top_disq[1]} leads, {pct(top_disq[1],total)}%)</b> — this points to a targeting/audience quality problem from {('Facebook campaigns' if fb_leads > total*0.7 else 'lead sources')}.")
-    if pct(no_email, total) > 10:
-        bad.append(f"<b>{no_email} leads missing email addresses</b> — reduces nurture capability and long-term re-engagement.")
-    if pct(in_qual, total) > 25:
-        bad.append(f"<b>{in_qual} leads ({pct(in_qual,total)}%) still in Qualification at EOD</b> — leads are not being closed within the same day.")
-    if not bad:
-        bad.append("No significant issues detected in current view.")
-
-    with c1:
-        st.markdown("#### ✅ What the Team is Doing Well")
-        for item in good:
-            st.markdown(f'<div class="insight-good"><div class="insight-text">{item}</div></div>',
-                        unsafe_allow_html=True)
-
-    with c2:
-        st.markdown("#### ⚠️ Areas Needing Improvement")
-        for item in bad:
-            st.markdown(f'<div class="insight-bad"><div class="insight-text">{item}</div></div>',
-                        unsafe_allow_html=True)
-
-
-# ─────────────────────────────────────────────
-#  SIDEBAR
-# ─────────────────────────────────────────────
-
-with st.sidebar:
-    st.markdown("""
-    <div style="padding:12px 0 20px">
-      <div style="font-size:20px;font-weight:700;color:#fff;letter-spacing:-.3px">📊 IS Dashboard</div>
-      <div style="font-size:11px;color:#475569;margin-top:2px;font-family:monospace">Lead Intelligence · HubSpot CRM</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("### 📂 Upload Files")
-    file_new = st.file_uploader(
-        "New Leads File (created today)",
-        type=["csv","xlsx","xls","xlsm"],
-        help="Leads created on the report date",
-        key="new_leads"
-    )
-    file_act = st.file_uploader(
-        "Actioned Leads File (older leads worked today)",
-        type=["csv","xlsx","xls","xlsm"],
-        help="Previously created leads with activity today",
-        key="act_leads"
-    )
-
-    st.markdown("---")
-    st.markdown("### ⚙️ Filters")
-
-    # Filters populated after data loads
-    agent_filter    = None
-    stage_filter    = None
-    call_filter     = None
-    date_from_f     = None
-    date_to_f       = None
-
-    if "df_combined" in st.session_state and st.session_state.df_combined is not None:
-        df_all = st.session_state.df_combined
-
-        agents = ["All Agents"] + sorted(df_all["Contact owner"].dropna().unique().tolist()) \
-                 if "Contact owner" in df_all.columns else ["All Agents"]
-        agent_filter = st.selectbox("Agent", agents)
-
-        all_stages = sorted(df_all["Contact Stage"].dropna().unique().tolist()) \
-                     if "Contact Stage" in df_all.columns else []
-        all_stages_with_raw = sorted(set(all_stages + ["Raw Lead"]))
-        stage_filter = st.multiselect("Contact Stage", all_stages_with_raw,
-                                      placeholder="All stages")
-
-        call_options = ["Call Responded","Call Not Responded","Invalid Number"]
-        call_filter = st.multiselect("Call Response Status", call_options,
-                                     placeholder="All statuses")
-
-        if "Create Date" in df_all.columns:
-            min_date = df_all["Create Date"].min()
-            max_date = df_all["Create Date"].max()
-            min_d = min_date.date() if pd.notna(min_date) else date.today()
-            max_d = max_date.date() if pd.notna(max_date) else date.today()
-            date_from_f = st.date_input("Create Date From", min_d)
-            date_to_f   = st.date_input("Create Date To",   max_d)
-
-    st.markdown("---")
-    st.markdown("""
-    <div style="font-size:10px;color:#475569;line-height:1.6">
-      <b style="color:#64748b">Expected Schema</b><br>
-      34 HubSpot CRM fields.<br>
-      Extra/missing fields are flagged<br>in the Data Validator section.
-    </div>
-    """, unsafe_allow_html=True)
-
-
-# ─────────────────────────────────────────────
-#  MAIN PAGE
-# ─────────────────────────────────────────────
-
-st.markdown("""
-<div style="margin-bottom:24px">
-  <h1 style="font-size:26px;font-weight:700;color:#fff;letter-spacing:-.5px;margin-bottom:4px">
-    IS Team Lead Intelligence Dashboard
-  </h1>
-  <p style="color:#475569;font-size:12px;font-family:monospace">
-    HubSpot CRM Export · Inside Sales Performance Analytics
-  </p>
-</div>
-""", unsafe_allow_html=True)
-
-# ── LOAD & VALIDATE DATA ──
-df_new_raw = load_file(file_new) if file_new else None
-df_act_raw = load_file(file_act) if file_act else None
-
-if df_new_raw is None and df_act_raw is None:
-    st.markdown("""
-    <div style="background:#111827;border:1px solid #1e2d4a;border-radius:12px;
-                padding:48px;text-align:center;margin:32px 0">
-      <div style="font-size:48px;margin-bottom:16px">📂</div>
-      <div style="font-size:18px;font-weight:600;color:#e2e8f0;margin-bottom:8px">
-        Upload your HubSpot export files to get started
-      </div>
-      <div style="font-size:13px;color:#475569;max-width:480px;margin:0 auto;line-height:1.7">
-        Use the sidebar to upload one or both files:<br>
-        <b style="color:#94a3b8">New Leads File</b> — leads created on the report date<br>
-        <b style="color:#94a3b8">Actioned Leads File</b> — older leads with activity today<br><br>
-        Supports <code>.csv</code>, <code>.xlsx</code>, <code>.xls</code>, <code>.xlsm</code>
-      </div>
-    </div>
-    """, unsafe_allow_html=True)
-    st.stop()
-
-# Validate schemas
-if df_new_raw is not None or df_act_raw is not None:
-    st.markdown('<div class="sec-header">🔍 Data Validator</div>', unsafe_allow_html=True)
-
-    missing_new, extra_new = [], []
-    missing_act, extra_act = [], []
-
-    if df_new_raw is not None:
-        missing_new, extra_new = validate_schema(df_new_raw, f"New Leads — {file_new.name}")
-    if df_act_raw is not None:
-        missing_act, extra_act = validate_schema(df_act_raw, f"Actioned Leads — {file_act.name}")
-
-# Prep data
-frames = []
-if df_new_raw is not None:
-    df_n = prep_df(df_new_raw)
-    df_n["_dataset"] = f"New Leads ({file_new.name})"
-    frames.append(df_n)
-if df_act_raw is not None:
-    df_a = prep_df(df_act_raw)
-    df_a["_dataset"] = f"Actioned Leads ({file_act.name})"
-    frames.append(df_a)
-
-df_combined = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-st.session_state.df_combined = df_combined
-
-# ── DATASET SELECTOR ──
-st.markdown('<div class="sec-header">📁 Dataset Selection</div>', unsafe_allow_html=True)
-options = []
-if df_new_raw is not None: options.append(f"New Leads ({file_new.name})")
-if df_act_raw is not None: options.append(f"Actioned Leads ({file_act.name})")
-if len(options) > 1:       options.append("Combined (Both Files)")
-
-col_ds, col_info = st.columns([2, 3])
-with col_ds:
-    selected_ds = st.radio("View dataset", options, horizontal=False)
-with col_info:
     st.markdown(f"""
-    <div style="background:#111827;border:1px solid #1e2d4a;border-radius:8px;padding:14px;font-size:12px;color:#64748b;line-height:1.7">
-      {'<br>'.join([
-        f'<b style="color:#94a3b8">{f"New Leads ({file_new.name})" if file_new else ""}</b>: {len(df_new_raw):,} rows' if df_new_raw is not None else '',
-        f'<b style="color:#94a3b8">{f"Actioned Leads ({file_act.name})" if file_act else ""}</b>: {len(df_act_raw):,} rows' if df_act_raw is not None else '',
-      ])}
-    </div>
-    """, unsafe_allow_html=True)
+    <div class="health-box health-{level}">
+      <div class="health-title">{icon} {label} — Health Score: {score}/100</div>
+      <p style="font-size:12px;color:#8b949e;margin:0">
+        {total} rows &nbsp;·&nbsp; {len(present)}/{len(key_cols)} key columns found
+        {f" &nbsp;·&nbsp; <b style='color:#f85149'>{len(missing_cols)} columns missing</b>" if missing_cols else ""}
+      </p>
+    </div>""", unsafe_allow_html=True)
 
-# Select active dataframe
-if "Combined" in selected_ds:
-    active_df = df_combined.copy()
-elif df_new_raw is not None and "New" in selected_ds:
-    active_df = df_n.copy() if df_new_raw is not None else df_combined.copy()
-else:
-    active_df = df_a.copy() if df_act_raw is not None else df_combined.copy()
+    if missing_cols or high_null:
+        with st.expander(f"🔍 Details — {label}"):
+            if missing_cols:
+                st.markdown("**Missing columns** (will show '—' in dashboard):")
+                st.code(", ".join(missing_cols))
+            if high_null:
+                st.markdown("**Columns >50% null:**")
+                for c, v in high_null.items():
+                    st.markdown(f"- `{c}`: {v}/{total} ({pct(v, total):.1f}%)")
 
-# Apply sidebar filters
-if agent_filter and agent_filter != "All Agents" and "Contact owner" in active_df.columns:
-    active_df = active_df[active_df["Contact owner"] == agent_filter]
 
-if stage_filter:
-    if "Contact Stage" in active_df.columns:
-        active_df = active_df[active_df["Contact Stage"].isin(stage_filter)]
+# ─────────────────────────────────────────────
+# SIDEBAR
+# ─────────────────────────────────────────────
+with st.sidebar:
+    st.markdown("## 📊 IS Lead Dashboard")
+    st.markdown("---")
+    st.markdown("### 📂 Upload Files")
+    file1 = st.file_uploader(
+        "**File 1 — New Leads** (created yesterday)",
+        type=["xlsx", "xls", "csv"], key="upload_f1",
+        help="Leads created yesterday",
+    )
+    file2 = st.file_uploader(
+        "**File 2 — Activity Leads** (worked yesterday)",
+        type=["xlsx", "xls", "csv"], key="upload_f2",
+        help="Leads that had activity done on them yesterday",
+    )
+    st.markdown("---")
+    st.markdown("### ⚙️ Settings")
+    biz_start = st.slider("Business Hours Start", 0, 23, 9,  key="biz_start_slider")
+    biz_end   = st.slider("Business Hours End",   1, 24, 21, key="biz_end_slider")
+    st.caption("Used for response time & raw-stage calculations")
+    st.markdown("---")
+    st.caption("Supports .xlsx / .xls / .csv · Missing columns handled automatically")
 
-if call_filter:
-    if "Call Response Status" in active_df.columns:
-        active_df = active_df[active_df["Call Response Status"].isin(call_filter)]
 
-if date_from_f and "Create Date" in active_df.columns:
-    active_df = active_df[active_df["Create Date"].dt.date >= date_from_f]
-if date_to_f and "Create Date" in active_df.columns:
-    active_df = active_df[active_df["Create Date"].dt.date <= date_to_f]
+# ─────────────────────────────────────────────
+# LOAD DATA
+# ─────────────────────────────────────────────
+raw1 = read_file(file1)
+raw2 = read_file(file2)
 
-if len(active_df) == 0:
-    st.warning("⚠️ No leads match the current filters. Try adjusting sidebar filters.")
+df_new     = normalise(raw1) if not raw1.empty else pd.DataFrame()
+df_act     = normalise(raw2) if not raw2.empty else pd.DataFrame()
+df_new_biz = biz_filter(df_new, biz_start, biz_end) if not df_new.empty else pd.DataFrame()
+
+frames = [d for d in [df_new, df_act] if not d.empty]
+df_all = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+no_data = df_all.empty
+
+
+# ─────────────────────────────────────────────
+# HEADER
+# ─────────────────────────────────────────────
+hc1, hc2 = st.columns([4, 1])
+with hc1:
+    st.markdown("# 📊 IS Lead Dashboard")
+    if not df_all.empty:
+        parts = []
+        for df, lbl in [(df_new, "New Leads"), (df_act, "Activity Leads")]:
+            if not df.empty and df["create_date"].notna().any():
+                d = df["create_date"].dropna().dt.date
+                parts.append(f"**{lbl}**: {d.min()} → {d.max()}")
+        st.caption("  |  ".join(parts) if parts else "Data loaded")
+    else:
+        st.caption("Upload files from the sidebar to begin →")
+with hc2:
+    if not df_all.empty:
+        st.metric("Total Leads", len(df_all), label_visibility="visible")
+
+
+# ─────────────────────────────────────────────
+# DATA HEALTH
+# ─────────────────────────────────────────────
+st.markdown("---")
+st.markdown("### 🩺 Data Health")
+dh1, dh2 = st.columns(2)
+with dh1:
+    data_health(raw1, "File 1 — New Leads")
+with dh2:
+    data_health(raw2, "File 2 — Activity Leads")
+
+if no_data:
+    st.info("⬆️ Upload at least one file from the sidebar to see the full dashboard.")
     st.stop()
 
-# ── RENDER DASHBOARD SECTIONS ──
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "📊 Overview", "⚡ Speed to Lead", "🚫 Disqualification",
-    "👤 Agent Scorecard", "🗂 Field Health", "📋 All Leads"
+
+# ─────────────────────────────────────────────
+# TABS
+# ─────────────────────────────────────────────
+tabs = st.tabs([
+    "🏠 Overview",
+    "⏱️ Response Time",
+    "📞 Call Status",
+    "📋 Field Completion",
+    "✅ Task Audit",
+    "🏷️ Lead Qualification",
+    "👤 By Agent",
+    "📑 All Leads",
 ])
 
-with tab1:
-    render_kpis(active_df)
-    render_charts(active_df, key_prefix="tab1")
-    render_insights(active_df)
 
-with tab2:
-    render_kpis(active_df)
-    render_charts(active_df, key_prefix="tab2")
+# ══════════════════════════════════════════════
+# TAB 0 — OVERVIEW
+# ══════════════════════════════════════════════
+with tabs[0]:
+    nl  = df_new
+    al  = df_act
+    nlb = df_new_biz
 
-with tab3:
-    render_disq(active_df)
+    def _cnt(df, col, val):
+        if df.empty or col not in df.columns:
+            return 0
+        return int(safe_str(df[col]).eq(val).sum())
 
-with tab4:
-    render_agent_table(active_df)
+    n_new  = len(nl)
+    n_act  = len(al)
+    n_biz  = len(nlb)
+    n_resp = _cnt(nl, "call_response_status", "Call Responded")
+    rt_v   = nlb["rt_mins"].dropna().tolist() if not nlb.empty else []
+    avg_rt = float(np.mean(rt_v)) if rt_v else None
+    med_rt = float(np.median(rt_v)) if rt_v else None
+    n_mql  = int(safe_str(df_all["lead_category"]).str.upper().eq("MQL").sum())
+    n_mul  = int(safe_str(df_all["lead_category"]).str.upper().eq("MUL").sum())
+    n_task = int(df_all["task_missing"].sum())
 
-with tab5:
-    render_field_health(active_df)
+    ov1, ov2, ov3, ov4, ov5, ov6 = st.columns(6)
+    ov1.metric("New Leads",         n_new,          f"{n_biz} in {biz_start}–{biz_end}h")
+    ov2.metric("Activity Leads",    n_act)
+    ov3.metric("Responded (New)",   n_resp,         f"{pct(n_resp, n_new):.1f}%")
+    ov4.metric("Avg Response Time", fmt_mins(avg_rt),f"Median {fmt_mins(med_rt)}")
+    ov5.metric("MQL / MUL",         f"{n_mql} / {n_mul}")
+    ov6.metric("Tasks Missing ⚠️",  n_task,         delta_color="inverse")
 
-with tab6:
-    render_lead_table(active_df)
+    st.markdown("---")
+    ov_c1, ov_c2 = st.columns(2)
+
+    with ov_c1:
+        st.markdown('<div class="section-header">📞 Call Response — New Leads</div>', unsafe_allow_html=True)
+        if not nl.empty:
+            vc_nl = nl["call_response_status"].str.strip().value_counts()
+            s_lbls = [s for s in ["Call Responded","Call Not Responded","Invalid Number"] if s in vc_nl.index]
+            s_vals = [int(vc_nl.get(s, 0)) for s in s_lbls]
+            s_clrs = [STATUS_COLORS.get(s, "#8b949e") for s in s_lbls]
+            st.plotly_chart(make_donut(s_lbls, s_vals, s_clrs),
+                            use_container_width=True, key="ov_donut_call_status")
+
+    with ov_c2:
+        st.markdown('<div class="section-header">🏷️ Lead Category — All Leads</div>', unsafe_allow_html=True)
+        cat_vc = df_all["lead_category"].fillna("Not Set").str.strip().value_counts()
+        c_lbls = cat_vc.index.tolist()
+        c_vals = cat_vc.values.tolist()
+        c_clrs = [CAT_COLORS.get(l, "#8b949e") for l in c_lbls]
+        st.plotly_chart(make_donut(c_lbls, c_vals, c_clrs),
+                        use_container_width=True, key="ov_donut_lead_category")
+
+    ov_c3, ov_c4 = st.columns(2)
+
+    with ov_c3:
+        st.markdown('<div class="section-header">📋 Contact Stage — New Leads</div>', unsafe_allow_html=True)
+        if not nl.empty:
+            stg    = nl["contact_stage"].fillna("Not Set").str.strip().value_counts()
+            st_l   = stg.index.tolist()
+            st_v   = stg.values.tolist()
+            st_c   = [STAGE_COLORS.get(l, "#8b949e") for l in st_l]
+            st.plotly_chart(make_bar_h(st_l, st_v, st_c, pct_of=n_new),
+                            use_container_width=True, key="ov_bar_contact_stage")
+
+    with ov_c4:
+        st.markdown('<div class="section-header">⚠️ Key Alerts</div>', unsafe_allow_html=True)
+        nl_resp   = nl[safe_str(nl["call_response_status"]).eq("Call Responded")] if not nl.empty else pd.DataFrame()
+        lang_miss = int(nl_resp["preferred_language"].isna().sum()) if not nl_resp.empty else 0
+        cat_miss  = int(nl_resp["lead_category"].isna().sum())      if not nl_resp.empty else 0
+        mul_nd    = int((safe_str(df_all["lead_category"]).str.upper().eq("MUL") & df_all["disq_reason"].isna()).sum())
+        raw_cnt   = int((nlb["contact_stage"].isna() | safe_str(nlb["contact_stage"]).eq("Raw Lead")).sum()) if not nlb.empty else 0
+
+        html_al  = ""
+        html_al += alert_md("err" if lang_miss > 0 else "ok", "🌐",
+                            f"{lang_miss} responded calls missing preferred language ({pct(lang_miss, max(len(nl_resp),1)):.1f}%)")
+        html_al += alert_md("err" if cat_miss > 0 else "ok",  "🏷️",
+                            f"{cat_miss} responded calls missing lead category")
+        html_al += alert_md("warn" if mul_nd > 0 else "ok",   "❌",
+                            f"{mul_nd} MUL leads missing disqualification reason")
+        html_al += alert_md("err" if n_task > 0 else "ok",    "📅",
+                            f"{n_task} leads requiring tasks have NO task created")
+        html_al += alert_md("warn" if raw_cnt > 0 else "ok",  "🔴",
+                            f"{raw_cnt} leads in Raw/unworked stage ({biz_start}–{biz_end}h window)")
+        st.markdown(html_al, unsafe_allow_html=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 1 — RESPONSE TIME
+# ══════════════════════════════════════════════
+with tabs[1]:
+    st.markdown("### ⏱️ Response Time Analysis")
+    st.caption(f"Based on new leads created between {biz_start}:00–{biz_end}:00 only")
+
+    if df_new_biz.empty:
+        st.warning("No new leads in the selected business-hours window. Adjust the slider in the sidebar.")
+    else:
+        rt_s  = df_new_biz["rt_mins"].dropna()
+        avg_v = float(rt_s.mean())   if len(rt_s) else None
+        med_v = float(rt_s.median()) if len(rt_s) else None
+        u5    = int((rt_s < 5).sum())
+        o15   = int((rt_s > 15).sum())
+
+        r1, r2, r3, r4, r5 = st.columns(5)
+        r1.metric("Leads with RT",  len(rt_s))
+        r2.metric("Average RT",     fmt_mins(avg_v))
+        r3.metric("Median RT",      fmt_mins(med_v))
+        r4.metric("Under 5 min ✅", u5,  f"{pct(u5,  len(rt_s)):.1f}%")
+        r5.metric("Over 15 min ⚠️", o15, f"{pct(o15, len(rt_s)):.1f}%", delta_color="inverse")
+
+        st.markdown("---")
+        rt_c1, rt_c2 = st.columns(2)
+
+        with rt_c1:
+            st.markdown('<div class="section-header">By Agent — Avg & Median RT</div>', unsafe_allow_html=True)
+            ag_rt = (
+                df_new_biz.dropna(subset=["rt_mins"])
+                .groupby("owner")["rt_mins"]
+                .agg(["mean", "median", "count"])
+                .reset_index()
+                .sort_values("mean")
+            )
+            if not ag_rt.empty:
+                ag_rt.columns = ["Agent", "Avg", "Median", "Count"]
+                rt_colors = [
+                    "#3fb950" if v < 5 else "#d29922" if v < 10 else "#f85149"
+                    for v in ag_rt["Avg"]
+                ]
+                fig_rta = go.Figure()
+                fig_rta.add_trace(go.Bar(
+                    y=ag_rt["Agent"], x=ag_rt["Avg"], name="Avg RT",
+                    orientation="h", marker_color=rt_colors,
+                    text=[fmt_mins(v) for v in ag_rt["Avg"]],
+                    textposition="outside", textfont=dict(color="#e6edf3", size=10),
+                    hovertemplate="%{y}<br>Avg: %{x:.1f}m<extra></extra>",
+                ))
+                fig_rta.add_trace(go.Scatter(
+                    y=ag_rt["Agent"], x=ag_rt["Median"], name="Median RT",
+                    mode="markers", marker=dict(color="#bc8cff", size=10, symbol="diamond"),
+                    hovertemplate="%{y}<br>Median: %{x:.1f}m<extra></extra>",
+                ))
+                fig_rta.update_layout(
+                    **PLOTLY_THEME,
+                    xaxis=dict(showgrid=True, gridcolor="#21262d", zeroline=False),
+                    yaxis=dict(tickfont=dict(color="#e6edf3"), autorange="reversed"),
+                    legend=dict(orientation="h", y=1.08, x=0),
+                    height=max(250, len(ag_rt) * 52),
+                )
+                st.plotly_chart(fig_rta, use_container_width=True, key="rt_agent_combo_bar")
+                ag_rt_disp = ag_rt.copy()
+                ag_rt_disp["Avg"]    = ag_rt_disp["Avg"].apply(fmt_mins)
+                ag_rt_disp["Median"] = ag_rt_disp["Median"].apply(fmt_mins)
+                st.dataframe(ag_rt_disp, use_container_width=True, hide_index=True)
+
+        with rt_c2:
+            st.markdown('<div class="section-header">Distribution Buckets</div>', unsafe_allow_html=True)
+            bkts = {
+                "< 2 min":   int((rt_s < 2).sum()),
+                "2–5 min":   int(((rt_s >= 2)  & (rt_s < 5)).sum()),
+                "5–10 min":  int(((rt_s >= 5)  & (rt_s < 10)).sum()),
+                "10–15 min": int(((rt_s >= 10) & (rt_s < 15)).sum()),
+                "15–30 min": int(((rt_s >= 15) & (rt_s < 30)).sum()),
+                "> 30 min":  int((rt_s >= 30).sum()),
+            }
+            b_clrs = ["#3fb950","#3fb950","#d29922","#d29922","#f85149","#f85149"]
+            st.plotly_chart(
+                make_bar_h(list(bkts.keys()), list(bkts.values()), b_clrs, pct_of=len(rt_s)),
+                use_container_width=True, key="rt_bucket_bar",
+            )
+            st.markdown('<div class="section-header" style="margin-top:12px">Histogram (minutes)</div>',
+                        unsafe_allow_html=True)
+            fig_hist = px.histogram(rt_s, nbins=20, color_discrete_sequence=["#58a6ff"],
+                                    labels={"value": "Minutes"})
+            fig_hist.update_layout(**PLOTLY_THEME, height=200,
+                                   xaxis=dict(gridcolor="#21262d"),
+                                   yaxis=dict(gridcolor="#21262d"))
+            st.plotly_chart(fig_hist, use_container_width=True, key="rt_histogram_px")
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Individual Response Times</div>', unsafe_allow_html=True)
+        rt_srch = st.text_input("Search agent / name", key="rt_search_text")
+        rt_disp = df_new_biz[["name","owner","create_date","call_response_status","rt_mins","contact_stage"]].copy()
+        rt_disp["create_date"] = rt_disp["create_date"].dt.strftime("%H:%M").fillna("—")
+        rt_disp["rt_mins"]     = rt_disp["rt_mins"].apply(fmt_mins)
+        rt_disp.columns = ["Name","Agent","Created","Call Status","Response Time","Stage"]
+        if rt_srch:
+            mask    = rt_disp.apply(lambda r: r.astype(str).str.contains(rt_srch, case=False).any(), axis=1)
+            rt_disp = rt_disp[mask]
+        st.dataframe(style_df(rt_disp), use_container_width=True, hide_index=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 2 — CALL STATUS
+# ══════════════════════════════════════════════
+with tabs[2]:
+    st.markdown("### 📞 Call Status & Preferred Language")
+
+    all_resp  = df_all[safe_str(df_all["call_response_status"]).eq("Call Responded")] if not df_all.empty else pd.DataFrame()
+    nl_resp   = df_new[safe_str(df_new["call_response_status"]).eq("Call Responded")] if not df_new.empty else pd.DataFrame()
+    al_resp   = df_act[safe_str(df_act["call_response_status"]).eq("Call Responded")] if not df_act.empty else pd.DataFrame()
+    lang_miss = int(all_resp["preferred_language"].isna().sum()) if not all_resp.empty else 0
+    lang_fill = len(all_resp) - lang_miss
+
+    cs1,cs2,cs3,cs4,cs5 = st.columns(5)
+    cs1.metric("Responded — New",      len(nl_resp), f"{pct(len(nl_resp), max(len(df_new),1)):.1f}%")
+    cs2.metric("Responded — Activity", len(al_resp), f"{pct(len(al_resp), max(len(df_act),1)):.1f}%")
+    cs3.metric("Total Responded",      len(all_resp),f"{pct(len(all_resp),len(df_all)):.1f}%")
+    cs4.metric("Language Filled ✅",   lang_fill,    f"{pct(lang_fill, max(len(all_resp),1)):.1f}%")
+    cs5.metric("Language Missing ⚠️",  lang_miss,    f"{pct(lang_miss, max(len(all_resp),1)):.1f}%", delta_color="inverse")
+
+    st.markdown("---")
+    cs_c1, cs_c2 = st.columns(2)
+    STATUS_ORDER = ["Call Responded", "Call Not Responded", "Invalid Number"]
+
+    with cs_c1:
+        st.markdown('<div class="section-header">New Leads Call Status</div>', unsafe_allow_html=True)
+        if not df_new.empty:
+            vc_n = df_new["call_response_status"].str.strip().value_counts()
+            n_v  = [int(vc_n.get(s, 0)) for s in STATUS_ORDER]
+            st.plotly_chart(
+                make_bar_h(STATUS_ORDER, n_v, [STATUS_COLORS[s] for s in STATUS_ORDER], pct_of=len(df_new)),
+                use_container_width=True, key="cs_new_leads_bar",
+            )
+
+    with cs_c2:
+        st.markdown('<div class="section-header">Activity Leads Call Status</div>', unsafe_allow_html=True)
+        if not df_act.empty:
+            vc_a = df_act["call_response_status"].str.strip().value_counts()
+            a_v  = [int(vc_a.get(s, 0)) for s in STATUS_ORDER]
+            st.plotly_chart(
+                make_bar_h(STATUS_ORDER, a_v, [STATUS_COLORS[s] for s in STATUS_ORDER], pct_of=len(df_act)),
+                use_container_width=True, key="cs_activity_leads_bar",
+            )
+
+    st.markdown("---")
+    st.markdown('<div class="section-header">🌐 Preferred Language Completion by Agent (Responded Calls)</div>',
+                unsafe_allow_html=True)
+    if not all_resp.empty:
+        lang_ag = (
+            all_resp.assign(has_lang=all_resp["preferred_language"].notna())
+            .groupby("owner").agg(filled=("has_lang","sum"), total=("has_lang","count"))
+            .reset_index().sort_values("filled", ascending=False)
+        )
+        st.markdown(progress_html(lang_ag["owner"].tolist(),
+                                  lang_ag["filled"].astype(int).tolist(),
+                                  lang_ag["total"].astype(int).tolist()),
+                    unsafe_allow_html=True)
+
+    st.markdown("---")
+    st.markdown('<div class="section-header">Responded Calls Detail Table</div>', unsafe_allow_html=True)
+    fc1, fc2, fc3 = st.columns(3)
+    cs_src  = fc1.selectbox("Source",   ["All","New Leads","Activity Leads"], key="cs_src_selectbox")
+    cs_lang = fc2.selectbox("Language", ["All","Filled","Missing"],           key="cs_lang_selectbox")
+    cs_srch = fc3.text_input("Search",                                        key="cs_search_text")
+
+    base_cs = {"All": df_all, "New Leads": df_new, "Activity Leads": df_act}[cs_src]
+    if not base_cs.empty:
+        base_cs = base_cs[safe_str(base_cs["call_response_status"]).eq("Call Responded")]
+        if cs_lang == "Filled":  base_cs = base_cs[base_cs["preferred_language"].notna()]
+        if cs_lang == "Missing": base_cs = base_cs[base_cs["preferred_language"].isna()]
+        if cs_srch:
+            mask    = base_cs.apply(lambda r: r.astype(str).str.contains(cs_srch, case=False).any(), axis=1)
+            base_cs = base_cs[mask]
+        st.markdown(f"**{len(base_cs)} leads**")
+        st.dataframe(style_df(base_cs[["name","owner","call_response_status","preferred_language",
+                                       "lead_category","contact_stage"]]),
+                     use_container_width=True, hide_index=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 3 — FIELD COMPLETION
+# ══════════════════════════════════════════════
+with tabs[3]:
+    st.markdown("### 📋 Field Completion Audit")
+    fc_view = st.radio("View", ["Basic Fields (All Leads)", "Extended Fields (MQL + Responded)"],
+                       horizontal=True, key="fc_view_radio_tab3")
+
+    if df_all.empty:
+        st.warning("No data.")
+    elif "Basic" in fc_view:
+        total_fc = len(df_all)
+        filled_b = [int(df_all[f].notna().sum()) for f in BASIC_FIELDS]
+
+        bfc = st.columns(len(BASIC_FIELDS))
+        for i, (lbl, f) in enumerate(zip(BASIC_LABELS, filled_b)):
+            bfc[i].metric(lbl, f"{pct(f, total_fc):.1f}%", f"{total_fc-f} missing")
+
+        st.markdown("---")
+        ff_c1, ff_c2 = st.columns(2)
+
+        with ff_c1:
+            st.markdown('<div class="section-header">Overall Field Completion</div>', unsafe_allow_html=True)
+            st.markdown(progress_html(BASIC_LABELS, filled_b, [total_fc]*len(BASIC_FIELDS)),
+                        unsafe_allow_html=True)
+
+        with ff_c2:
+            f_sel = st.selectbox("Drill by Agent — Field", BASIC_LABELS, key="ff_field_selectbox")
+            f_key = BASIC_FIELDS[BASIC_LABELS.index(f_sel)]
+            ag_ff = (
+                df_all.assign(has_val=df_all[f_key].notna())
+                .groupby("owner").agg(filled=("has_val","sum"), total=("has_val","count"))
+                .reset_index().sort_values("filled", ascending=False)
+            )
+            st.markdown('<div class="section-header">By Agent</div>', unsafe_allow_html=True)
+            st.markdown(progress_html(ag_ff["owner"].tolist(),
+                                      ag_ff["filled"].astype(int).tolist(),
+                                      ag_ff["total"].astype(int).tolist()),
+                        unsafe_allow_html=True)
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Lead-Level Audit Table</div>', unsafe_allow_html=True)
+        ff_f1, ff_f2, ff_f3, ff_f4 = st.columns(4)
+        ff_src   = ff_f1.selectbox("Source",  ["All","New Leads","Activity Leads"], key="ff_src_selectbox")
+        ff_miss  = ff_f2.selectbox("Filter",  ["Show All","Has Missing","Complete"], key="ff_miss_selectbox")
+        ff_owner = ff_f3.selectbox("Agent",
+                                   ["All"] + sorted(df_all["owner"].dropna().unique().tolist()),
+                                   key="ff_owner_selectbox")
+        ff_srch  = ff_f4.text_input("Search", key="ff_search_text")
+
+        base_ff = {"All": df_all, "New Leads": df_new, "Activity Leads": df_act}[ff_src]
+        if not base_ff.empty:
+            if ff_miss == "Has Missing": base_ff = base_ff[base_ff["missing_basic"] > 0]
+            if ff_miss == "Complete":    base_ff = base_ff[base_ff["missing_basic"] == 0]
+            if ff_owner != "All":        base_ff = base_ff[base_ff["owner"] == ff_owner]
+            if ff_srch:
+                mask    = base_ff.apply(lambda r: r.astype(str).str.contains(ff_srch, case=False).any(), axis=1)
+                base_ff = base_ff[mask]
+            show_ff = base_ff[["name","owner","call_response_status","contact_stage",
+                               "need_another_call","lead_category","disq_reason","missing_basic"]].copy()
+            st.markdown(f"**{len(show_ff)} leads**")
+            st.dataframe(style_df(show_ff), use_container_width=True, hide_index=True)
+
+    else:  # Extended
+        mql_r = df_all[df_all["is_mql_responded"]] if not df_all.empty else pd.DataFrame()
+        st.metric("MQL + Responded Leads", len(mql_r))
+        if mql_r.empty:
+            st.info("No MQL + Responded leads found.")
+        else:
+            total_mr = len(mql_r)
+            filled_e = [int(mql_r[f].notna().sum()) for f in EXTENDED_FIELDS]
+            efc = st.columns(min(5, len(EXTENDED_LABELS)))
+            for i, (lbl, f) in enumerate(zip(EXTENDED_LABELS, filled_e)):
+                efc[i % 5].metric(lbl, f"{pct(f, total_mr):.1f}%", f"{total_mr-f} missing")
+            st.markdown("---")
+            st.markdown(progress_html(EXTENDED_LABELS, filled_e, [total_mr]*len(EXTENDED_LABELS)),
+                        unsafe_allow_html=True)
+            st.markdown("---")
+            show_mql = mql_r[["name","owner"] + [f for f in EXTENDED_FIELDS if f in mql_r.columns] + ["missing_basic"]]
+            st.dataframe(style_df(show_mql), use_container_width=True, hide_index=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 4 — TASK AUDIT
+# ══════════════════════════════════════════════
+with tabs[4]:
+    st.markdown("### ✅ Task Creation Audit")
+    st.caption("'Call Not Responded' OR 'Need Another Call: Yes' → must have a Next Activity Date (task)")
+
+    if df_all.empty:
+        st.warning("No data.")
+    else:
+        needs_t = df_all[df_all["needs_task"]]
+        has_t   = needs_t[needs_t["has_task"]]
+        miss_t  = needs_t[~needs_t["has_task"]]
+        nac_all = df_all[safe_str(df_all["need_another_call"]).eq("Yes")]
+        nr_all  = df_all[safe_str(df_all["call_response_status"]).eq("Call Not Responded")]
+
+        ta1,ta2,ta3,ta4,ta5 = st.columns(5)
+        ta1.metric("Requiring Task",     len(needs_t))
+        ta2.metric("Task Created ✅",    len(has_t),  f"{pct(len(has_t),  max(len(needs_t),1)):.1f}%")
+        ta3.metric("Task Missing ⚠️",    len(miss_t), f"{pct(len(miss_t), max(len(needs_t),1)):.1f}%", delta_color="inverse")
+        ta4.metric("Call Not Responded", len(nr_all))
+        ta5.metric("Need Another Call",  len(nac_all))
+
+        st.markdown("---")
+        tc1, tc2 = st.columns(2)
+
+        with tc1:
+            st.markdown('<div class="section-header">Call Not Responded — Task Status</div>', unsafe_allow_html=True)
+            nr_h = int(nr_all["has_task"].sum())
+            nr_m = len(nr_all) - nr_h
+            st.plotly_chart(
+                make_donut(["Has Task","Missing Task"], [nr_h, nr_m], ["#3fb950","#f85149"]),
+                use_container_width=True, key="task_donut_not_responded",
+            )
+
+        with tc2:
+            st.markdown('<div class="section-header">Need Another Call: Yes — Task Status</div>', unsafe_allow_html=True)
+            nac_h = int(nac_all["has_task"].sum())
+            nac_m = len(nac_all) - nac_h
+            st.plotly_chart(
+                make_donut(["Has Task","Missing Task"], [nac_h, nac_m], ["#3fb950","#f85149"]),
+                use_container_width=True, key="task_donut_need_another_call",
+            )
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Task Gap by Agent</div>', unsafe_allow_html=True)
+        if not needs_t.empty:
+            ag_tsk = (
+                needs_t.groupby("owner")
+                .agg(required=("has_task","count"), created=("has_task","sum"))
+                .reset_index()
+            )
+            ag_tsk["missing"] = ag_tsk["required"] - ag_tsk["created"]
+            ag_tsk = ag_tsk.sort_values("missing", ascending=False)
+            fig_tk = go.Figure()
+            fig_tk.add_trace(go.Bar(y=ag_tsk["owner"], x=ag_tsk["created"], name="Created",
+                                    orientation="h", marker_color="#3fb950"))
+            fig_tk.add_trace(go.Bar(y=ag_tsk["owner"], x=ag_tsk["missing"], name="Missing",
+                                    orientation="h", marker_color="#f85149"))
+            fig_tk.update_layout(**PLOTLY_THEME, barmode="stack",
+                                 xaxis=dict(gridcolor="#21262d"),
+                                 yaxis=dict(tickfont=dict(color="#e6edf3"), autorange="reversed"),
+                                 height=max(200, len(ag_tsk)*52))
+            st.plotly_chart(fig_tk, use_container_width=True, key="task_agent_stacked_bar")
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Leads Requiring Task — Detail Table</div>', unsafe_allow_html=True)
+        tf1, tf2, tf3, tf4 = st.columns(4)
+        t_rsn  = tf1.selectbox("Reason", ["All","Call Not Responded","Need Another Call: Yes"], key="task_reason_selectbox")
+        t_own  = tf2.selectbox("Agent",  ["All"] + sorted(df_all["owner"].dropna().unique().tolist()), key="task_owner_selectbox")
+        t_stat = tf3.selectbox("Status", ["All","Missing","Created"], key="task_status_selectbox")
+        t_srch = tf4.text_input("Search",                                                       key="task_search_text")
+
+        base_tk = needs_t.copy()
+        if t_rsn == "Call Not Responded":     base_tk = base_tk[safe_str(base_tk["call_response_status"]).eq("Call Not Responded")]
+        if t_rsn == "Need Another Call: Yes": base_tk = base_tk[safe_str(base_tk["need_another_call"]).eq("Yes")]
+        if t_own != "All":                     base_tk = base_tk[base_tk["owner"] == t_own]
+        if t_stat == "Missing":                base_tk = base_tk[~base_tk["has_task"]]
+        if t_stat == "Created":                base_tk = base_tk[base_tk["has_task"]]
+        if t_srch:
+            mask    = base_tk.apply(lambda r: r.astype(str).str.contains(t_srch, case=False).any(), axis=1)
+            base_tk = base_tk[mask]
+
+        disp_tk = base_tk[["name","owner","call_response_status","need_another_call",
+                            "next_activity_date","has_task","contact_stage"]].copy()
+        disp_tk["next_activity_date"] = disp_tk["next_activity_date"].dt.strftime("%Y-%m-%d %H:%M").fillna("—")
+        disp_tk["has_task"] = disp_tk["has_task"].map({True:"✅ Yes", False:"❌ Missing"})
+        st.markdown(f"**{len(disp_tk)} leads**")
+        st.dataframe(style_df(disp_tk), use_container_width=True, hide_index=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 5 — LEAD QUALIFICATION
+# ══════════════════════════════════════════════
+with tabs[5]:
+    st.markdown("### 🏷️ Lead Qualification")
+
+    if df_all.empty:
+        st.warning("No data.")
+    else:
+        lq_mql  = df_all[safe_str(df_all["lead_category"]).str.upper().eq("MQL")]
+        lq_mul  = df_all[safe_str(df_all["lead_category"]).str.upper().eq("MUL")]
+        lq_none = df_all[df_all["lead_category"].isna()]
+        mul_nd  = lq_mul[lq_mul["disq_reason"].isna()]
+        resp_lq = df_all[safe_str(df_all["call_response_status"]).eq("Call Responded")]
+        resp_nc = resp_lq[resp_lq["lead_category"].isna()]
+        raw_lq  = df_new_biz[
+            (df_new_biz["contact_stage"].isna() | safe_str(df_new_biz["contact_stage"]).eq("Raw Lead"))
+        ] if not df_new_biz.empty else pd.DataFrame()
+
+        lq1,lq2,lq3,lq4,lq5,lq6 = st.columns(6)
+        lq1.metric("MQL",                  len(lq_mql),  f"{pct(len(lq_mql),  len(df_all)):.1f}%")
+        lq2.metric("MUL",                  len(lq_mul),  f"{pct(len(lq_mul),  len(df_all)):.1f}%")
+        lq3.metric("Not Categorized",      len(lq_none), f"{pct(len(lq_none), len(df_all)):.1f}%")
+        lq4.metric("MUL Missing Disq ⚠️",  len(mul_nd),  f"{pct(len(mul_nd),  max(len(lq_mul),1)):.1f}% of MUL", delta_color="inverse")
+        lq5.metric("Responded → No Cat ⚠️",len(resp_nc), f"{pct(len(resp_nc), max(len(resp_lq),1)):.1f}%", delta_color="inverse")
+        lq6.metric(f"Raw Stage ({biz_start}–{biz_end}h)", len(raw_lq))
+
+        st.markdown("---")
+        lqc1, lqc2 = st.columns(2)
+
+        with lqc1:
+            st.markdown('<div class="section-header">MQL vs MUL Distribution</div>', unsafe_allow_html=True)
+            cat_v2 = df_all["lead_category"].fillna("Not Set").str.strip().value_counts()
+            st.plotly_chart(
+                make_donut(cat_v2.index.tolist(), cat_v2.values.tolist(),
+                           [CAT_COLORS.get(l,"#8b949e") for l in cat_v2.index]),
+                use_container_width=True, key="lq_mql_mul_donut",
+            )
+
+        with lqc2:
+            st.markdown('<div class="section-header">MUL Disqualification Reasons</div>', unsafe_allow_html=True)
+            if not lq_mul.empty:
+                dq_vc  = lq_mul["disq_reason"].fillna("NOT SET").str.strip().value_counts()
+                dq_clrs = ["#f85149" if l=="NOT SET" else "#58a6ff" for l in dq_vc.index]
+                st.plotly_chart(
+                    make_bar_h(dq_vc.index.tolist(), dq_vc.values.tolist(), dq_clrs, pct_of=len(lq_mul)),
+                    use_container_width=True, key="lq_disq_reasons_bar",
+                )
+            else:
+                st.info("No MUL leads found.")
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Lead Category Completion — Responded Calls by Agent</div>',
+                    unsafe_allow_html=True)
+        if not resp_lq.empty:
+            ag_cat = (
+                resp_lq.assign(has_cat=resp_lq["lead_category"].notna())
+                .groupby("owner").agg(filled=("has_cat","sum"), total=("has_cat","count"))
+                .reset_index().sort_values("filled", ascending=False)
+            )
+            st.markdown(progress_html(ag_cat["owner"].tolist(),
+                                      ag_cat["filled"].astype(int).tolist(),
+                                      ag_cat["total"].astype(int).tolist()),
+                        unsafe_allow_html=True)
+
+        st.markdown("---")
+        if len(raw_lq) == 0:
+            st.success(f"✅ No leads in Raw/unworked stage during {biz_start}:00–{biz_end}:00 window.")
+        else:
+            st.warning(f"⚠️ {len(raw_lq)} leads still in Raw stage during {biz_start}:00–{biz_end}:00.")
+            st.dataframe(style_df(raw_lq[["name","owner","create_date","contact_stage"]]),
+                         use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Qualification Detail Table</div>', unsafe_allow_html=True)
+        lf1, lf2, lf3, lf4 = st.columns(4)
+        lq_src  = lf1.selectbox("Source",      ["All","New Leads","Activity Leads"], key="lq_source_selectbox")
+        lq_cat  = lf2.selectbox("Category",    ["All","MQL","MUL","Not Set"],       key="lq_cat_selectbox")
+        lq_dq   = lf3.selectbox("Disq Reason", ["All","Missing","Filled"],           key="lq_disq_selectbox")
+        lq_srch = lf4.text_input("Search",                                           key="lq_search_text")
+
+        base_lq = {"All":df_all,"New Leads":df_new,"Activity Leads":df_act}[lq_src]
+        if not base_lq.empty:
+            if lq_cat == "MQL":      base_lq = base_lq[safe_str(base_lq["lead_category"]).str.upper().eq("MQL")]
+            elif lq_cat == "MUL":    base_lq = base_lq[safe_str(base_lq["lead_category"]).str.upper().eq("MUL")]
+            elif lq_cat == "Not Set":base_lq = base_lq[base_lq["lead_category"].isna()]
+            if lq_dq == "Missing":   base_lq = base_lq[base_lq["disq_reason"].isna()]
+            elif lq_dq == "Filled":  base_lq = base_lq[base_lq["disq_reason"].notna()]
+            if lq_srch:
+                mask    = base_lq.apply(lambda r: r.astype(str).str.contains(lq_srch, case=False).any(), axis=1)
+                base_lq = base_lq[mask]
+            show_lq = base_lq[["name","owner","call_response_status","lead_category",
+                                "disq_reason","contact_stage","call_outcome"]].copy()
+            st.markdown(f"**{len(show_lq)} leads**")
+            st.dataframe(style_df(show_lq), use_container_width=True, hide_index=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 6 — BY AGENT
+# ══════════════════════════════════════════════
+with tabs[6]:
+    st.markdown("### 👤 Agent Performance")
+
+    if df_all.empty:
+        st.warning("No data.")
+    else:
+        ag_src  = st.selectbox("Data Source", ["All","New Leads","Activity Leads"], key="ag_source_selectbox")
+        ag_base = {"All":df_all,"New Leads":df_new,"Activity Leads":df_act}[ag_src]
+        owners  = sorted(ag_base["owner"].dropna().unique().tolist())
+
+        rows_ag = []
+        for owner in owners:
+            ol    = ag_base[ag_base["owner"] == owner]
+            resp  = ol[safe_str(ol["call_response_status"]).eq("Call Responded")]
+            rt_v2 = ol["rt_mins"].dropna()
+            mql_c = int(safe_str(ol["lead_category"]).str.upper().eq("MQL").sum())
+            mul_c = int(safe_str(ol["lead_category"]).str.upper().eq("MUL").sum())
+            l_mis = int(resp["preferred_language"].isna().sum())
+            t_mis = int(ol["task_missing"].sum())
+            bf    = (len(BASIC_FIELDS)*len(ol) - int(ol["missing_basic"].sum())) / max(len(BASIC_FIELDS)*len(ol),1)*100
+            avg_r = float(rt_v2.mean()) if len(rt_v2) else None
+            rows_ag.append({
+                "Agent":        owner,
+                "Total Leads":  len(ol),
+                "Responded":    len(resp),
+                "Responded %":  pct(len(resp), len(ol)),
+                "MQL":          mql_c,
+                "MUL":          mul_c,
+                "Lang Missing": l_mis,
+                "Task Missing": t_mis,
+                "Avg RT raw":   avg_r,
+                "Avg RT":       fmt_mins(avg_r),
+                "Basic Fill %": round(bf, 1),
+            })
+
+        ag_grid = st.columns(min(3, max(len(rows_ag), 1)))
+        for i, row in enumerate(rows_ag):
+            rt_c = "#3fb950" if (row["Avg RT raw"] or 999) < 5 else "#d29922" if (row["Avg RT raw"] or 999) < 10 else "#f85149"
+            fp   = row["Basic Fill %"]
+            fp_c = "#3fb950" if fp >= 90 else "#d29922" if fp >= 70 else "#f85149"
+            lm_c = "#f85149" if row["Lang Missing"] > 0 else "#3fb950"
+            tm_c = "#f85149" if row["Task Missing"] > 0 else "#3fb950"
+            with ag_grid[i % 3]:
+                st.markdown(f"""
+                <div style="background:#161b22;border:1px solid #21262d;border-radius:12px;
+                            padding:16px;margin-bottom:12px">
+                  <div style="font-size:14px;font-weight:700;color:#e6edf3;margin-bottom:10px;
+                              border-bottom:1px solid #21262d;padding-bottom:8px">{row['Agent']}</div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+                    <span style="font-size:12px;color:#8b949e">Total Leads</span>
+                    <span style="font-size:12px;font-weight:600;color:#e6edf3">{row['Total Leads']}</span></div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+                    <span style="font-size:12px;color:#8b949e">Responded</span>
+                    <span style="font-size:12px;font-weight:600;color:#3fb950">{row['Responded']} ({row['Responded %']:.1f}%)</span></div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+                    <span style="font-size:12px;color:#8b949e">MQL / MUL</span>
+                    <span style="font-size:12px;font-weight:600;color:#e6edf3">{row['MQL']} / {row['MUL']}</span></div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+                    <span style="font-size:12px;color:#8b949e">Avg RT</span>
+                    <span style="font-size:12px;font-weight:600;color:{rt_c}">{row['Avg RT']}</span></div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+                    <span style="font-size:12px;color:#8b949e">Lang Missing</span>
+                    <span style="font-size:12px;font-weight:600;color:{lm_c}">{row['Lang Missing']}</span></div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+                    <span style="font-size:12px;color:#8b949e">Task Missing</span>
+                    <span style="font-size:12px;font-weight:600;color:{tm_c}">{row['Task Missing']}</span></div>
+                  <div style="display:flex;justify-content:space-between">
+                    <span style="font-size:12px;color:#8b949e">Field Fill %</span>
+                    <span style="font-size:12px;font-weight:600;color:{fp_c}">{fp:.1f}%</span></div>
+                </div>""", unsafe_allow_html=True)
+
+        st.markdown("---")
+        st.markdown('<div class="section-header">Responded % by Agent</div>', unsafe_allow_html=True)
+        rp_vals = [r["Responded %"] for r in rows_ag]
+        rp_clrs = ["#3fb950" if v >= 70 else "#d29922" if v >= 50 else "#f85149" for v in rp_vals]
+        fig_ag  = go.Figure(go.Bar(
+            y=[r["Agent"] for r in rows_ag], x=rp_vals, orientation="h",
+            marker_color=rp_clrs,
+            text=[f"{v:.1f}%" for v in rp_vals], textposition="outside",
+            textfont=dict(color="#e6edf3"),
+        ))
+        fig_ag.update_layout(**PLOTLY_THEME,
+                             xaxis=dict(range=[0,110], gridcolor="#21262d"),
+                             yaxis=dict(tickfont=dict(color="#e6edf3"), autorange="reversed"),
+                             height=max(200, len(rows_ag)*52))
+        st.plotly_chart(fig_ag, use_container_width=True, key="ag_responded_pct_bar")
+
+        st.markdown("---")
+        disp_ag_cols = ["Agent","Total Leads","Responded","Responded %","MQL","MUL",
+                        "Lang Missing","Task Missing","Avg RT","Basic Fill %"]
+        st.dataframe(pd.DataFrame(rows_ag)[disp_ag_cols], use_container_width=True, hide_index=True)
+
+
+# ══════════════════════════════════════════════
+# TAB 7 — ALL LEADS
+# ══════════════════════════════════════════════
+with tabs[7]:
+    st.markdown("### 📑 All Leads — Master Table")
+
+    if df_all.empty:
+        st.warning("No data.")
+    else:
+        all_stages = sorted(df_all["contact_stage"].dropna().unique().tolist())
+        all_owners = sorted(df_all["owner"].dropna().unique().tolist())
+
+        al1, al2, al3, al4, al5 = st.columns(5)
+        al_src   = al1.selectbox("Source",      ["All","New Leads","New Leads (Biz Hrs)","Activity Leads"], key="al_source_selectbox")
+        al_call  = al2.selectbox("Call Status", ["All","Call Responded","Call Not Responded","Invalid Number"], key="al_call_selectbox")
+        al_stage = al3.selectbox("Stage",       ["All"] + all_stages, key="al_stage_selectbox")
+        al_own   = al4.selectbox("Agent",       ["All"] + all_owners,  key="al_owner_selectbox")
+        al_cat   = al5.selectbox("Category",    ["All","MQL","MUL","Not Set"], key="al_cat_selectbox")
+        al_srch  = st.text_input("🔍 Search name, city, source…", key="al_search_text")
+
+        base_al = {
+            "All":                 df_all,
+            "New Leads":           df_new,
+            "New Leads (Biz Hrs)": df_new_biz,
+            "Activity Leads":      df_act,
+        }[al_src]
+
+        if not base_al.empty:
+            if al_call != "All":    base_al = base_al[safe_str(base_al["call_response_status"]).eq(al_call)]
+            if al_stage != "All":   base_al = base_al[safe_str(base_al["contact_stage"]).eq(al_stage)]
+            if al_own != "All":     base_al = base_al[base_al["owner"] == al_own]
+            if al_cat == "MQL":     base_al = base_al[safe_str(base_al["lead_category"]).str.upper().eq("MQL")]
+            elif al_cat == "MUL":   base_al = base_al[safe_str(base_al["lead_category"]).str.upper().eq("MUL")]
+            elif al_cat == "Not Set": base_al = base_al[base_al["lead_category"].isna()]
+            if al_srch:
+                mask    = base_al.apply(lambda r: r.astype(str).str.contains(al_srch, case=False).any(), axis=1)
+                base_al = base_al[mask]
+
+            st.markdown(f"**{len(base_al)} leads matching filters**")
+
+            disp_cols = ["name","owner","create_date","last_activity","call_response_status",
+                         "contact_stage","lead_category","need_another_call","preferred_language",
+                         "rt_mins","disq_reason","product_interest","call_outcome",
+                         "contact_source","city","state","has_task","task_missing","missing_basic"]
+            disp_al = base_al[[c for c in disp_cols if c in base_al.columns]].copy()
+            disp_al["create_date"]   = disp_al["create_date"].dt.strftime("%Y-%m-%d %H:%M").fillna("—")
+            disp_al["last_activity"] = disp_al["last_activity"].dt.strftime("%Y-%m-%d %H:%M").fillna("—")
+            disp_al["rt_mins"]       = disp_al["rt_mins"].apply(fmt_mins)
+            disp_al["has_task"]      = disp_al["has_task"].map({True:"✅", False:"❌"})
+            disp_al["task_missing"]  = disp_al["task_missing"].map({True:"⚠️ Yes", False:"—", None:"—"}).fillna("—")
+            disp_al.columns = [c.replace("_"," ").title() for c in disp_al.columns]
+
+            st.dataframe(style_df(disp_al), use_container_width=True, hide_index=True, height=520)
+
+            csv_buf = io.StringIO()
+            disp_al.to_csv(csv_buf, index=False)
+            st.download_button(
+                "⬇️ Download filtered data as CSV",
+                data=csv_buf.getvalue(),
+                file_name="filtered_leads.csv",
+                mime="text/csv",
+                key="al_csv_download_button",
+            )
